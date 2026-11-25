@@ -310,7 +310,7 @@ export default {
       cWhatsapp: 'व्हाट्सऐप', cWhatsappSub: 'व्हाट्सऐप पर त्वरित सहायता',
       hours: 'सोम – शनि, सुबह 9:30 – शाम 6:30 IST',
       cCallback: 'कॉलबैक का अनुरोध', cEmailBtn: 'हमें ईमेल भेजें',
-      ourLocation: 'हमारा स्थान', officeHours: 'कार्यालय समय', primeLocation: 'मुख्य स्थान', primeLocationSub: 'एमपी नगर के केंद्र में', easyAccess: 'आसान पहुँच', easyAccessSub: 'सड़क से अच्छी तरह जुड़ा',
+      ourLocation: 'हमारा स्थान', officeHours: 'कार्यालय समय', primeLocation: 'मुख्य स्थान', primeLocationSub: 'कटारा हिल्स, भोपाल', easyAccess: 'आसान पहुँच', easyAccessSub: 'सड़क से अच्छी तरह जुड़ा',
       getStarted: 'शुरू करें', accessTitle1: 'पहुँच का', accessTitle2: 'अनुरोध',
       accessSub: 'अपने व्यवसाय की ज़रूरतों के अनुसार सरकारी टेंडर इंटेलिजेंस, विशेषज्ञ सलाह और अनुपालन सहायता तक पहुँच पाएँ।',
       formTitle: 'पूछताछ भेजें', formSub: 'अपना विवरण भरें और हमारी टीम जल्द ही आपसे संपर्क करेगी।',
@@ -329,7 +329,7 @@ export default {
       getStartedLinks: { access: 'पहुँच का अनुरोध', login: 'लॉगिन / टेंडर पोर्टल', services: 'सेवाएँ देखें' },
       callUs: 'कॉल करें', whatsapp: 'व्हाट्सऐप', email: 'ईमेल', office: 'भोपाल कार्यालय',
       regBusiness: 'व्यवसाय पंजीकरण', regType: 'एकल स्वामित्व / व्यावसायिक परामर्श', regAddress: 'पंजीकृत पता', language: 'भाषा',
-      address: 'भोपाल, मध्य प्रदेश, भारत',
+      address: 'विलो B302, स्प्रिंग वैली ड्यू, कटारा हिल्स, भोपाल, मध्य प्रदेश – 462043',
       legal: { privacy: 'गोपनीयता नीति', terms: 'सेवा की शर्तें', disclaimer: 'अस्वीकरण', sitemap: 'साइटमैप' },
     },
     access: {

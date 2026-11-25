@@ -113,7 +113,7 @@ const schema = z.object({
   // a high value means "effectively everything" for large portals like CPPP.
   CRAWLER_MAX_PAGES: z.coerce.number().int().min(1).max(2000).default(100),
   CRAWL_INTERVAL_MINUTES: z.coerce.number().int().min(15).default(120),
-  CRAWLER_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://procure-brain.com; respectful crawler)'),
+  CRAWLER_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://procure-brain.in; respectful crawler)'),
   // Path to a system Chromium for the browser engine (set in the Docker image).
   // Empty = use Playwright's own downloaded browser (local development).
   CRAWLER_CHROMIUM_PATH: optionalString,
@@ -159,7 +159,7 @@ const schema = z.object({
   ENRICH_TIMEOUT_MS: z.coerce.number().int().min(1000).default(20000),
   ENRICH_MAX_BYTES: z.coerce.number().int().min(100000).default(15728640),
   ENRICH_MAX_PAGES: z.coerce.number().int().min(1).max(100).default(15),
-  ENRICH_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://procure-brain.com; respectful crawler)'),
+  ENRICH_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://procure-brain.in; respectful crawler)'),
 
   // Mail. MAIL_MODE=live is required to actually send; dry_run writes to the outbox.
   MAIL_MODE: z.enum(['dry_run', 'live']).default('dry_run'),
@@ -198,9 +198,9 @@ const schema = z.object({
   SERVE_FRONTEND: bool,
 
   // Website
-  WHATSAPP_NUMBER: z.string().default('918269868808'),
+  WHATSAPP_NUMBER: z.string().default('919301039191'),
   CONTACT_PHONE: z.string().default('+91 79743 92235'),
-  CONTACT_EMAIL: z.string().default('shantanu.trivedi@procure-brain.com'),
+  CONTACT_EMAIL: z.string().default('shantanu.trivedi@procure-brain.in'),
 });
 
 function load(env) {

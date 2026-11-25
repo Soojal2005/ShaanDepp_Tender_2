@@ -1,7 +1,7 @@
 // English strings. Keys are grouped by area; Hindi (hi.js) mirrors this shape and
 // any missing Hindi key falls back to the English text here.
 export default {
-  brand: { name: 'Shan-Deep', subtitle: 'Tender Intelligence Platform', domain: 'procure-brain.com' },
+  brand: { name: 'Shan-Deep', subtitle: 'Tender Intelligence Platform', domain: 'procure-brain.in' },
 
   common: {
     save: 'Save', saving: 'Saving...', cancel: 'Cancel', close: 'Close', edit: 'Edit', add: 'Add', remove: 'Remove',
@@ -318,7 +318,7 @@ export default {
       cWhatsapp: 'WhatsApp', cWhatsappSub: 'Quick support on WhatsApp',
       hours: 'Mon – Sat, 9:30 AM – 6:30 PM IST',
       cCallback: 'Request a callback', cEmailBtn: 'Send us an Email',
-      ourLocation: 'Our Location', officeHours: 'Office Hours', primeLocation: 'Prime Location', primeLocationSub: 'In the heart of MP Nagar', easyAccess: 'Easy Access', easyAccessSub: 'Well connected by road',
+      ourLocation: 'Our Location', officeHours: 'Office Hours', primeLocation: 'Prime Location', primeLocationSub: 'Katara Hills, Bhopal', easyAccess: 'Easy Access', easyAccessSub: 'Well connected by road',
       // Request access
       getStarted: 'Get Started', accessTitle1: 'Request', accessTitle2: 'access',
       accessSub: 'Get access to government tender intelligence, expert advisory and compliance support tailored to your business needs.',
@@ -339,7 +339,7 @@ export default {
       getStartedLinks: { access: 'Request Access', login: 'Login / Tender Portal', services: 'Explore Services' },
       callUs: 'Call Us', whatsapp: 'WhatsApp', email: 'Email', office: 'Bhopal Office',
       regBusiness: 'Business Registration', regType: 'Proprietorship / Professional Consultancy', regAddress: 'Registered Address', language: 'Language',
-      address: 'Bhopal, Madhya Pradesh, India',
+      address: 'Willow B302, Spring Valley Dew, Katara Hills, Bhopal, Madhya Pradesh – 462043',
       legal: { privacy: 'Privacy policy', terms: 'Terms of service', disclaimer: 'Disclaimer', sitemap: 'Sitemap' },
     },
     access: {

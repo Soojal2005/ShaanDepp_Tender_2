@@ -1,21 +1,13 @@
-import { useEffect, useState } from 'react';
-import { api } from '../lib/api.js';
+import { useEffect } from 'react';
+import { CONTACT } from './contact.js';
 
-const FALLBACK = { phone: '+91 79743 92235', email: 'shantanu.trivedi@procure-brain.com', whatsappNumber: '918269868808', registration: { business: 'BHOP260407SE000586', gst: '23APSPT2592R1ZR' } };
-let cached = null;
-let inflight = null;
-
-/** Contact details come from the server so they can change without a new build. */
+/**
+ * The firm's public contact details. Hardcoded in the frontend (see contact.js)
+ * so the site always shows the correct phone, email, WhatsApp and address and no
+ * stale server/environment value can override them.
+ */
 export function useSiteConfig() {
-  const [config, setConfig] = useState(cached ?? FALLBACK);
-  useEffect(() => {
-    if (cached) return;
-    inflight ??= api.get('/public/site-config').then((c) => { cached = { ...FALLBACK, ...c }; return cached; }).catch(() => FALLBACK);
-    let live = true;
-    inflight.then((c) => { if (live) setConfig(c); });
-    return () => { live = false; };
-  }, []);
-  return config;
+  return CONTACT;
 }
 
 export const telHref = (phone) => `tel:${String(phone).replace(/[^+\d]/g, '')}`;
