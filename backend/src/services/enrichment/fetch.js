@@ -14,7 +14,14 @@ import crypto from 'node:crypto';
  *   { ok: false, reason: string, status?: number, contentType?: string, error?: string }>}
  */
 export async function downloadPdf(url, opts = {}) {
-  const { maxBytes = 15 * 1024 * 1024, timeoutMs = 20_000, userAgent = 'ShanDeepTenderCrawler/1.0 (+https://www.procure-brain.in; respectful crawler)' } = opts;
+  const {
+    maxBytes = 15 * 1024 * 1024,
+    timeoutMs = 20_000,
+    userAgent = 'ShanDeepTenderCrawler/1.0 (+https://www.procure-brain.in; respectful crawler)',
+    // A BOQ is a spreadsheet, not a PDF, so the caller that wants one turns the
+    // PDF check off. Everything else about the download is unchanged.
+    requirePdf = true,
+  } = opts;
   if (!url || !/^https?:\/\//i.test(url)) return { ok: false, reason: 'bad_url' };
 
   const controller = new AbortController();
@@ -37,7 +44,7 @@ export async function downloadPdf(url, opts = {}) {
     // Accept only real PDFs: trust the %PDF magic bytes over the content-type,
     // since government portals frequently mislabel downloads.
     const isPdf = buffer.subarray(0, 5).toString('latin1') === '%PDF-' || contentType.includes('pdf');
-    if (!isPdf) return { ok: false, reason: 'not_pdf', contentType };
+    if (requirePdf && !isPdf) return { ok: false, reason: 'not_pdf', contentType };
 
     const checksum = crypto.createHash('sha256').update(buffer).digest('hex');
     return { ok: true, buffer, checksum, bytes: buffer.length, contentType };

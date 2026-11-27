@@ -145,6 +145,8 @@ function termsFrom(dto) {
       ['Form of contract', dto.formOfContract],
       ['Contract type', dto.contractType],
       ['Bid opening place', dto.bidOpeningPlace],
+      // nProcure and Vupadhi publish how bids are compared; GePNIC does not.
+      ['Evaluation type', dto.evaluationType],
       ['Document download / sale window', dateRange(dto.docSaleStart, dto.docSaleEnd)],
       ['Clarification window', dateRange(dto.clarificationStart, dto.clarificationEnd)],
       ['Bid submission opens', dto.bidSubmissionStart],
@@ -183,7 +185,78 @@ function baseRecord(dto, { sourceId, title, deadline, emd, documents, city }) {
     boqItems: [],
     boqText: null,
     documents,
+    corrigenda: corrigendaFrom(dto.corrigenda),
   };
+}
+
+/** Portals write dates as "10-Dec-2026 11:00 AM"; toCpppDate reads that and validates the year. */
+const corrDate = (value) => toCpppDate(value) ?? toDate(value);
+
+/**
+ * Normalise one corrigendum into the stored shape. Pure.
+ *
+ * `subject` is the only field required, because it is the only one every portal
+ * provides -- GePNIC's home-page table has no corrigendum number and no issue
+ * date. Returns null when there is no subject to store, so a blank row from a
+ * layout change is dropped rather than written as an empty corrigendum.
+ *
+ * @param {{number?:string, subject?:string, issueDate?:string|Date,
+ *          revisedClosingDate?:string|Date, revisedOpeningDate?:string|Date,
+ *          sourceUrl?:string}} input
+ */
+export function normalizeCorrigendum(input = {}) {
+  // "1. AMENDMENT XV AND EXTENSION OF BID DUE DATE" -- the leading number is
+  // the row's position in the portal's own list, not part of the subject, and
+  // it changes every 15 minutes as the list rolls over. Left in, it would make
+  // the same corrigendum look new on every crawl.
+  const subject = cleanText(String(input.subject ?? '').replace(/^\s*\d{1,3}\s*[.)]\s*/, ''));
+  if (!subject) return null;
+  const number = cleanText(input.number) || null;
+  return {
+    number: number ? number.slice(0, 120) : null,
+    subject: subject.slice(0, 500),
+    issueDate: corrDate(input.issueDate),
+    revisedClosingDate: corrDate(input.revisedClosingDate),
+    revisedOpeningDate: corrDate(input.revisedOpeningDate),
+    sourceUrl: cleanText(input.sourceUrl) || null,
+    // The amendment letter itself, where the portal publishes one (POWERGRID
+    // serves it from /Files/ with no login). Served through our own proxy, like
+    // tender documents, so the portal URL is never handed to the browser.
+    documents: (input.documents ?? [])
+      .map((d) => ({ name: cleanText(d.name), url: cleanText(d.url) || null }))
+      .filter((d) => d.name),
+  };
+}
+
+/**
+ * The corrigenda a listing row carried, in the stored shape.
+ *
+ * Portals differ in what they name a corrigendum. POWERGRID gives a number and
+ * an issue date in the listing and, from the corrigendum's own page, the
+ * amendment letter and remarks; nProcure and Vupadhi mark the tender and give
+ * revised dates. The subject is whichever of those actually describes the
+ * amendment, and a plain "Corrigendum <number>" only when nothing else does --
+ * never a date or a figure dressed up as a description.
+ */
+function corrigendaFrom(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const out = [];
+  for (const c of list) {
+    // "Letter_of_Extension-II.pdf" -> "Letter of Extension-II": the portal's
+    // file name is the only description it publishes, so it is worth reading.
+    const fromFile = cleanText(c?.documents?.[0]?.name)
+      ?.replace(/\.[a-z0-9]{2,5}$/i, '')
+      .replace(/[_+]+/g, ' ')
+      .trim();
+    // The letter's name beats the portal's remarks: POWERGRID's remarks field
+    // is boilerplate pointing at a different portal ("PRANIT portal ... RFx:
+    // 5002005842"), while the file is named for what the amendment does.
+    const subject = cleanText(c?.subject) || fromFile || cleanText(c?.remarks)
+      || (c?.number ? `Corrigendum ${cleanText(c.number)}` : null);
+    const normalised = normalizeCorrigendum({ ...c, subject });
+    if (normalised) out.push(normalised);
+  }
+  return out;
 }
 
 /** "1. Fee/PreQual/Technical: EMD" style list of what each cover must contain. */

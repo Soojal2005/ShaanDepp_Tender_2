@@ -14,11 +14,12 @@ import { drainQueue } from '../services/mail/sender.js';
 import { button, emailShell } from '../services/mail/html.js';
 import { enqueueEmail } from '../services/mail/queue.js';
 import { runIngestion } from '../services/ingestion/runner.js';
+import { storeCorrigendaByRef } from '../services/ingestion/corrigenda.js';
 import { pruneExpiredTenders } from '../services/ingestion/prune.js';
 import { createTenderbookClient } from '../services/ingestion/tenderbook.js';
 import { createCpppClient } from '../services/ingestion/sources/cppp/cppp.js';
 import { createCpppBrowserClient } from '../services/ingestion/sources/cppp/browser.js';
-import { normalizeCpppTender } from '../services/ingestion/sources/cppp/normalize.js';
+import { normalizeCorrigendum, normalizeCpppTender } from '../services/ingestion/sources/cppp/normalize.js';
 import { portalById, portalClientOptions, sweepPortals } from '../services/ingestion/sources/cppp/portals.js';
 import { GEM_BASE_URL, createGemClient } from '../services/ingestion/sources/gem/gem.js';
 import { normalizeGemTender } from '../services/ingestion/sources/gem/normalize.js';
@@ -135,17 +136,50 @@ export function createJobs(db, deps = {}) {
             // real question is whether the money came through.
             const done = await db.withContext(SYSTEM, (q) => q.many(
               portal.adapter
+                  // The same trap as below, on the bespoke adapters. Counting
+                  // ANY money field as "detailed" marked Gujarat's 3,926
+                  // tenders done, because its LISTING already carries the
+                  // estimated value for 91% of them -- so their detail page,
+                  // the only place nProcure publishes the EMD and the payment
+                  // terms, was never opened. The EMD is the field only the
+                  // detail page can supply, so that is the marker.
                 ? `SELECT source_id FROM tenders WHERE provider_id = $1
-                     AND (submission_deadline < now() OR estimated_value IS NOT NULL
-                          OR emd_amount IS NOT NULL OR tender_fee IS NOT NULL)`
+                     AND (submission_deadline < now() OR emd_amount IS NOT NULL)`
+                  // "Detailed" has to mean "we got what the detail page holds",
+                  // not merely "we opened it once". Keying this on source_url
+                  // alone marked 44,860 open tenders done, including ~42,000
+                  // read before the qualification and payment labels were added
+                  // -- so those could never back-fill and stayed blank forever.
+                  // A tender still missing its eligibility is not done.
                 : `SELECT source_id FROM tenders WHERE provider_id = $1
-                     AND (source_url IS NOT NULL OR submission_deadline < now())`,
+                     AND (submission_deadline < now()
+                          OR (source_url IS NOT NULL AND eligibility_summary IS NOT NULL))`,
               [portal.id]));
             extra = { fetchDetails: true, maxDetails: crawler.maxDetails, knownSourceIds: new Set(done.map((r) => r.source_id)) };
           }
           const client = makeCrawlerClient(portal, extra);
           const normalize = (dto) => normalizeCpppTender(portal.state ? { state: portal.state, ...dto } : dto);
-          return runIngestion(db, { providerId: portal.id, kind: 'tenders', trigger: 'schedule', client, normalize });
+          const result = await runIngestion(db, { providerId: portal.id, kind: 'tenders', trigger: 'schedule', client, normalize });
+
+          // Corrigenda, matched to stored tenders by the reference number the
+          // portal's own corrigendum table shows. Separate from the tender
+          // upsert because the list is portal-wide: it names tenders outside
+          // the closing window this crawl walked, which is most of them.
+          const rows = client.corrigenda?.() ?? [];
+          if (rows.length) {
+            const entries = rows.map((r) => ({
+              refNo: r.refNo,
+              corrigendum: normalizeCorrigendum({
+                subject: r.title,
+                revisedClosingDate: r.closingDate,
+                revisedOpeningDate: r.openingDate,
+              }),
+            }));
+            const stored = await db.withContext(SYSTEM, (q) => storeCorrigendaByRef(q, portal.id, entries));
+            log.info('corrigenda stored', { portal: portal.id, ...stored });
+            result.corrigenda = stored;
+          }
+          return result;
         };
         for (const portal of targets) {
           let r = null;

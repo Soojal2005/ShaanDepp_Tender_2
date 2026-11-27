@@ -85,6 +85,7 @@ export function parsePowergridListing(html, { baseUrl = 'https://apps.powergrid.
       openingDate: cleanText(openingText),
       publishedDate: publishedText,
       detailUrl: href ? `${root}${DETAIL_BASE}${href.replace(/^\.?\//, '')}` : null,
+      corrigenda: parseCorrigendumCell($, tds[6], root),
       state,
     });
   });
@@ -184,6 +185,96 @@ export function parsePowergridDetail(html, { baseUrl = 'https://apps.powergrid.i
 }
 
 /**
+ * Parse the listing's last column, which is where POWERGRID publishes the
+ * corrigenda for that tender. Pure.
+ *
+ * The cell reads "39998 dated Wed, 25-Nov-2026 12:57 PM 39953 dated ..." -- one
+ * entry per amendment, newest first, each number being a link to its own public
+ * page. Verified live, 27 November 2026. The number and the issue date are
+ * taken from the text; the link is kept so the detail pass can pick up the
+ * revised dates and the amendment letter.
+ *
+ * @returns {Array<{number:string, issueDate:string, url:string|null}>}
+ */
+function parseCorrigendumCell($, cell, root) {
+  if (!cell) return [];
+  const text = cleanText($(cell).text()) ?? '';
+  // Map each corrigendum number to its link before reading the text, because
+  // the anchors carry only the number and the dates live in the cell text.
+  const hrefByNumber = new Map();
+  $(cell).find('a[href]').each((_, a) => {
+    const number = cleanText($(a).text());
+    const href = $(a).attr('href') ?? '';
+    if (number && /corrigendum-details/i.test(href)) {
+      try { hrefByNumber.set(number, new URL(href, `${root}${DETAIL_BASE}`).toString()); } catch { /* unusable link */ }
+    }
+  });
+
+  const out = [];
+  const entry = /(\d{3,})\s+dated\s+([^\d]{0,6}\d{1,2}-[A-Za-z]{3}-\d{4}(?:\s+\d{1,2}:\d{2}\s*[AP]M)?)/gi;
+  let m;
+  while ((m = entry.exec(text))) {
+    const number = m[1];
+    out.push({ number, issueDate: cleanText(m[2]), url: hrefByNumber.get(number) ?? null });
+  }
+  return out;
+}
+
+/**
+ * Parse a POWERGRID corrigendum page for what the listing column omits: the
+ * revised dates the amendment announces, its remarks, and the amendment letter
+ * itself. Pure.
+ *
+ * The letter is served from /pgciltenders/Files/<tender>/<corrigendum>/ with no
+ * login (verified live). The site-wide whistle-blower policy PDF is linked from
+ * every page and is not a corrigendum document, so an absolute link is ignored
+ * exactly as it is for tender documents.
+ */
+export function parsePowergridCorrigendumDetail(html, { baseUrl = 'https://apps.powergrid.in' } = {}) {
+  const root = String(baseUrl).replace(/\/$/, '');
+  const $ = cheerio.load(html || '');
+  const values = new Map();
+  $('tr').each((_, tr) => {
+    const cells = $(tr).children('td,th');
+    for (let i = 0; i + 1 < cells.length; i += 2) {
+      const raw = cleanText(cells.eq(i).text());
+      const value = cleanText(cells.eq(i + 1).text());
+      if (!raw || !value) continue;
+      const label = raw.split('/')[0].trim().toLowerCase().replace(/\s*\(\*\)\s*$/, '');
+      if (label && !values.has(label)) values.set(label, value);
+    }
+  });
+  const read = (re) => {
+    const key = [...values.keys()].find((k) => re.test(k));
+    const value = key ? values.get(key) : null;
+    return value && !EMPTY_VALUE.test(value) ? value : null;
+  };
+
+  const documents = [];
+  const seen = new Set();
+  $('a[href]').each((_, a) => {
+    const href = $(a).attr('href') ?? '';
+    if (!/\/Files\//i.test(href) || /^https?:\/\//i.test(href)) return;
+    let url;
+    try { url = new URL(href, `${root}${DETAIL_BASE}`).toString(); } catch { return; }
+    const fromPath = decodeURIComponent(url.split('/').pop() ?? '');
+    const name = cleanText($(a).text()) || fromPath;
+    if (!fromPath || seen.has(url)) return;
+    seen.add(url);
+    documents.push({ name, url });
+  });
+
+  return stripUndefined({
+    revisedClosingDate: read(/^bid submission end date/),
+    revisedOpeningDate: read(/^bid open date$/),
+    remarks: read(/^remarks$/),
+    documents: documents.length ? documents : undefined,
+  });
+}
+
+const stripUndefined = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null));
+
+/**
  * Build the POWERGRID client. Same interface as the other crawlers:
  * tenders({ page }) -> { content, totalElements, totalPages, page }.
  */
@@ -200,6 +291,9 @@ export function createPowergridClient(opts = {}) {
     maxDetails = config.crawler?.maxDetails ?? 60,
     requestDelayMs = config.crawler?.requestDelayMs ?? 1_500,
     knownSourceIds = null, // tenders whose money we already have
+    // A tender can carry a long amendment history; only the most recent few are
+    // worth a request each, and the rest are still stored from the listing.
+    maxCorrigendaPerTender = 3,
   } = opts;
   const root = baseUrl.replace(/\/$/, '');
 
@@ -218,6 +312,7 @@ export function createPowergridClient(opts = {}) {
     // load leaves the listing-level row untouched, so this can never regress
     // the crawl.
     let detailed = 0;
+    let corrigendaRead = 0;
     if (fetchDetails) {
       let left = maxDetails;
       for (const row of content) {
@@ -235,11 +330,29 @@ export function createPowergridClient(opts = {}) {
         } catch (err) {
           log.warn('powergrid detail fetch failed', { tenderId: row.tenderId, error: err.message });
         }
+
+        // Each corrigendum's own public page carries the revised dates and the
+        // amendment letter, which the listing column does not. Capped so a
+        // tender with a long amendment history cannot consume the run, and
+        // failure-tolerant: the listing-level number and issue date are already
+        // on the row, so a page that does not load still leaves a corrigendum.
+        for (const corr of (row.corrigenda ?? []).slice(0, maxCorrigendaPerTender)) {
+          if (!corr.url) continue;
+          try {
+            if (requestDelayMs) await sleep(requestDelayMs);
+            const page = await fetchHtml(corr.url, { fetchImpl, userAgent, timeoutMs });
+            Object.assign(corr, parsePowergridCorrigendumDetail(page, { baseUrl: root }));
+            corrigendaRead += 1;
+          } catch (err) {
+            log.warn('powergrid corrigendum fetch failed', { tenderId: row.tenderId, number: corr.number, error: err.message });
+          }
+        }
         if (requestDelayMs) await sleep(requestDelayMs);
       }
     }
 
-    log.info('powergrid crawl complete', { baseUrl: root, rows: content.length, detailed });
+    const withCorrigenda = content.filter((r) => r.corrigenda?.length).length;
+    log.info('powergrid crawl complete', { baseUrl: root, rows: content.length, detailed, withCorrigenda, corrigendaRead });
     return { content, totalElements: content.length, totalPages: 1, page: 0 };
   }
 

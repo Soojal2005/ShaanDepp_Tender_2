@@ -3,6 +3,7 @@
  * transaction `q` (staff/system scope) and is idempotent: re-sending an
  * identical record changes nothing, re-sending a changed one updates it.
  */
+import { upsertCorrigendum } from './corrigenda.js';
 import { recordSuggestion } from './masters.js';
 
 const isoDate = (date) => (date ? date.toISOString().slice(0, 10) : null);
@@ -101,6 +102,15 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
       [row.id, d.name, d.type, d.url, d.externalId, d.sizeLabel ?? null]
     );
   }
+  // Corrigenda the source attached to this tender's own row (POWERGRID's
+  // listing column, nProcure's and Vupadhi's markers). Deliberately NOT
+  // cleared first, unlike documents and BOQ lines: a GePNIC portal publishes
+  // corrigenda in a separate portal-wide pass, so clearing here would erase
+  // what that pass captured. upsertCorrigendum is idempotent per corrigendum.
+  for (const c of rec.corrigenda ?? []) {
+    await upsertCorrigendum(q, row.id, c);
+  }
+
   if (replacing) await q.query('DELETE FROM tender_boq_items WHERE tender_id = $1', [row.id]);
   for (const i of rec.boqItems) {
     await q.query(

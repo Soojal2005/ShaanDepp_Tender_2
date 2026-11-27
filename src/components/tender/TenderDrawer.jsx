@@ -227,7 +227,19 @@ export default function TenderDrawer({ tenderId, onClose, onWatchChange }) {
             {tab === 'corrigenda' && (tender.corrigenda.length === 0 ? <p className="cell-sub">{t('tender.noCorrigenda')}</p> : (
               <ul className="doc-list">
                 {tender.corrigenda.map((c, i) => (
-                  <li key={i}><span><b>{c.number}</b> · {c.subject}<span className="cell-sub"> · {formatDate(c.issueDate, lang)}</span></span>
+                  <li key={i}><span>
+                    {c.number && <><b>{c.number}</b> · </>}{c.subject}
+                    {c.issueDate && <span className="cell-sub"> · {formatDate(c.issueDate, lang)}</span>}
+                    {/* The revised dates are the point of most corrigenda, so
+                        they are shown rather than left for the bidder to spot
+                        by comparing the tender's dates to an older copy. */}
+                    {c.revisedClosingDate && (
+                      <span className="cell-sub"> · {t('tender.revisedClosing')} {formatDate(c.revisedClosingDate, lang)}</span>
+                    )}
+                    {c.revisedOpeningDate && (
+                      <span className="cell-sub"> · {t('tender.revisedOpening')} {formatDate(c.revisedOpeningDate, lang)}</span>
+                    )}
+                  </span>
                     {(c.documents ?? []).filter((d) => d.downloadable).map((d) => (
                       <a key={d.id} href={api.url(`/tenders/${tender.id}/corrigenda/documents/${d.id}/file`)} download>{t('common.download')}</a>
                     ))}</li>

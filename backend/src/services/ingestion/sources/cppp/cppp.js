@@ -474,3 +474,53 @@ function stripEmpty(obj) {
   for (const [k, v] of Object.entries(obj)) if (v !== null && v !== undefined && v !== '') out[k] = v;
   return out;
 }
+
+/**
+ * Parse the "Latest Corrigendum" table every GePNIC portal publishes on its
+ * home page. Pure.
+ *
+ * This block is the only CAPTCHA-free corrigendum source on the GePNIC network:
+ * the portal's own Corrigendum page (?page=FrontEndLatestActiveCorrigendums) is
+ * a search form that will not list anything until a visitor types a
+ * verification code. The home-page block needs nothing, is refreshed every 15
+ * minutes, and carries exactly four columns (verified live on etenders.gov.in,
+ * etender.up.nic.in and etenders.kerala.gov.in, 27 November 2026):
+ *
+ *   Corrigendum Title | Reference No | Closing Date | Bid Opening Date
+ *
+ * The dates are the REVISED ones the corrigendum announces, which is the part a
+ * bidder needs. There is no corrigendum number and no issue date, so neither is
+ * invented here. The tender is identified only by its reference number, so the
+ * caller matches it against stored tenders (see services/ingestion/corrigenda).
+ *
+ * The block is built from nested tables, so an outer row restates every inner
+ * row's text; only rows with exactly the four columns are read, which skips
+ * those concatenated wrappers.
+ *
+ * @param {string} html the portal home page
+ * @returns {Array<{refNo:string, title:string, closingDate:string, openingDate:string}>}
+ */
+export function parseCorrigendumList(html) {
+  const $ = cheerio.load(html || '');
+  const header = $('td,th').filter((_, el) => /^corrigendum title$/i.test(cleanText($(el).text()) ?? '')).first();
+  if (!header.length) return [];
+  const table = header.closest('table');
+
+  const out = [];
+  const seen = new Set();
+  table.find('tr').each((_, tr) => {
+    const cells = $(tr).children('td,th');
+    if (cells.length !== 4) return; // header-restating wrapper rows
+    const title = cleanText(cells.eq(0).text());
+    const refNo = cleanText(cells.eq(1).text());
+    const closingDate = cleanText(cells.eq(2).text());
+    const openingDate = cleanText(cells.eq(3).text());
+    if (!title || !refNo) return;
+    if (/^corrigendum title$/i.test(title)) return; // the header itself
+    const key = `${refNo}|${title}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ refNo, title, closingDate, openingDate });
+  });
+  return out;
+}

@@ -412,11 +412,25 @@ export function createVupadhiClient(opts = {}) {
           }).catch(() => []);
 
           if (Array.isArray(corrigendumData)) {
+            let marked = 0;
             for (const obj of corrigendumData) {
               const dto = parseVupadhiCorrigendum(obj, state);
-              if (dto.tenderId && !byId.has(dto.tenderId)) byId.set(dto.tenderId, dto);
+              if (!dto.tenderId) continue;
+              // The endpoint lists the tenders that HAVE a corrigendum, with the
+              // revised closing date -- it carries no corrigendum number and no
+              // subject of its own, so neither is invented. A tender already on
+              // the listing gets the corrigendum attached to it; one we had not
+              // seen is added, which is why this endpoint was wired up at all.
+              const existing = byId.get(dto.tenderId);
+              const target = existing ?? dto;
+              target.corrigenda = [
+                ...(target.corrigenda ?? []),
+                { subject: 'Corrigendum', revisedClosingDate: dto.closingDate },
+              ];
+              if (!existing) byId.set(dto.tenderId, dto);
+              marked += 1;
             }
-            log.info('vupadhi corrigendum data fetched', { baseUrl, corrigendums: corrigendumData.length });
+            log.info('vupadhi corrigendum data fetched', { baseUrl, corrigendums: corrigendumData.length, marked });
           }
         } catch (e) {
           log.warn('vupadhi corrigendum fetch failed (non-fatal)', { error: e.message });

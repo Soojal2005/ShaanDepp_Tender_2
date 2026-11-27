@@ -347,18 +347,31 @@ export async function getTender(q, id, { userId = null, orgId = null } = {}) {
     // Each corrigendum may carry zero or more downloadable attachments (served through our proxy).
     q.many(
       `SELECT c.id, c.corrigendum_number, c.subject, c.issue_date,
+              c.revised_closing_date, c.revised_opening_date, c.first_seen_at,
               cd.id AS doc_id, cd.name AS doc_name, (cd.url IS NOT NULL) AS downloadable
          FROM tender_corrigenda c
          LEFT JOIN corrigendum_documents cd ON cd.corrigendum_id = c.id
         WHERE c.tender_id = $1
-        ORDER BY c.issue_date DESC, cd.id`,
+        -- Newest first. Not every portal publishes an issue date (a GePNIC
+        -- portal's corrigendum table has none), so fall back to when we first
+        -- saw it rather than dropping those to the bottom of the list.
+        ORDER BY COALESCE(c.issue_date, c.first_seen_at::date) DESC, cd.id`,
       [id]
     ),
   ]);
   const corrigendaById = new Map();
   for (const row of corrigendaRows) {
     if (!corrigendaById.has(row.id)) {
-      corrigendaById.set(row.id, { number: row.corrigendum_number, subject: row.subject, issueDate: row.issue_date, documents: [] });
+      corrigendaById.set(row.id, {
+        number: row.corrigendum_number,
+        subject: row.subject,
+        issueDate: row.issue_date,
+        // What the amendment changed, where the portal says so. This is the
+        // part a bidder needs: a corrigendum is usually the deadline moving.
+        revisedClosingDate: row.revised_closing_date,
+        revisedOpeningDate: row.revised_opening_date,
+        documents: [],
+      });
     }
     if (row.doc_id) corrigendaById.get(row.id).documents.push({ id: row.doc_id, name: row.doc_name, downloadable: Boolean(row.downloadable) });
   }

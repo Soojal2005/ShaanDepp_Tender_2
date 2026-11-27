@@ -18,7 +18,7 @@
 import { config } from '../../../../config.js';
 import { log } from '../../../../log.js';
 import { SourceError } from '../../tenderbook.js';
-import { applyTenderDetail, parseListPage } from './cppp.js';
+import { applyTenderDetail, parseCorrigendumList, parseListPage } from './cppp.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -55,6 +55,9 @@ export function createCpppBrowserClient(opts = {}) {
     headless = true,
     launchImpl = null, // tests inject a fake { launch } here
   } = opts;
+
+  // Filled by tenders() from the portal home page; read back by corrigenda().
+  let lastCorrigenda = [];
 
   async function getBrowser() {
     if (launchImpl) return launchImpl();
@@ -213,6 +216,21 @@ export function createCpppBrowserClient(opts = {}) {
         if (byId.size === before) break; // end of list
       }
 
+      // The portal's home page carries a "Latest Corrigendum" table -- the only
+      // CAPTCHA-free corrigendum source on this network (the portal's own
+      // Corrigendum page is a search form that lists nothing until a visitor
+      // types a verification code). It costs one extra page load per portal,
+      // identifies tenders by reference number, and is read last so a failure
+      // here can never cost us the listing we already have.
+      try {
+        await pg.goto(new URL(startPath, baseUrl).toString(), { waitUntil: 'commit', timeout: timeoutMs });
+        await pg.waitForTimeout(2500);
+        lastCorrigenda = parseCorrigendumList(await pg.content());
+        log.info('gepnic corrigendum block read', { baseUrl, corrigenda: lastCorrigenda.length });
+      } catch (err) {
+        log.warn('gepnic corrigendum block unavailable', { baseUrl, error: err.message });
+      }
+
       const content = [...byId.values()];
       log.info('gepnic crawl complete', { baseUrl, rows: content.length });
       return { content, totalElements: content.length, totalPages: 1, page: 0 };
@@ -221,5 +239,12 @@ export function createCpppBrowserClient(opts = {}) {
     }
   }
 
-  return { tenders };
+  /**
+   * The corrigenda read from the portal home page during the last `tenders()`
+   * call. The crawl job matches them to stored tenders by reference number,
+   * which also reaches tenders outside the closing window this crawl walked.
+   */
+  const corrigenda = () => lastCorrigenda;
+
+  return { tenders, corrigenda };
 }

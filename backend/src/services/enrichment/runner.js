@@ -26,6 +26,7 @@ import { downloadPdf } from './fetch.js';
 import { extractPdfText } from './pdfText.js';
 import { extractTenderFields } from './fields.js';
 import { extractTenderTerms } from './terms.js';
+import { boqTextFrom, extractGemBoq, isBoqDocument, parseBoqSpreadsheet } from './boq.js';
 import { assessFields } from './sanity.js';
 
 const SYSTEM = { scope: 'system' };
@@ -40,7 +41,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // 64000", with no "in INR", used to show no price at all). Every row ledgered at
 // v1 or v2 — including the 'no_doc' rows written before stored copies counted —
 // is worth another pass.
-export const EXTRACTOR_VERSION = 3;
+// v4: also fills the bill of quantities -- from the bid document's own item and
+// quantity, or from a BOQ spreadsheet where the portal releases the file. Every
+// tender processed at v3 or earlier has an empty BOQ tab and is worth revisiting.
+export const EXTRACTOR_VERSION = 4;
 
 /**
  * Choose the document most likely to be the tender notice (NIT).
@@ -67,6 +71,7 @@ export function pickDocument(docs) {
 const CANDIDATES_SQL = `
   SELECT t.id, t.estimated_value, t.emd_amount, t.tender_fee,
          t.eligibility_summary, t.payment_terms, t.delivery_terms, t.penalty_terms,
+         t.boq_text,
          e.extractor_version AS e_version, e.status AS e_status,
          e.doc_checksum AS e_checksum, e.attempts AS e_attempts
     FROM tenders t
@@ -86,7 +91,8 @@ const CANDIDATES_SQL = `
      AND t.status = 'Open'
      AND (t.estimated_value IS NULL OR t.emd_amount IS NULL OR t.tender_fee IS NULL
           OR t.eligibility_summary IS NULL OR t.payment_terms IS NULL
-          OR t.delivery_terms IS NULL OR t.penalty_terms IS NULL)
+          OR t.delivery_terms IS NULL OR t.penalty_terms IS NULL
+          OR t.boq_text IS NULL)
      AND ($1::text IS NULL OR t.provider_id = $1)
      AND (e.tender_id IS NULL
           OR e.extractor_version < $2
@@ -109,13 +115,15 @@ export async function runEnrichment(db, opts = {}) {
     extractText = extractPdfText,
     extractFields = extractTenderFields,
     extractTerms = extractTenderTerms,
+    extractBoq = extractGemBoq,
+    parseBoqFile = parseBoqSpreadsheet,
     readStored = loadStored,
     assess = assessFields,
     fetchOpts = { maxBytes: cfg.maxBytes, timeoutMs: cfg.timeoutMs, userAgent: cfg.userAgent },
   } = opts;
 
   const candidates = await db.withContext(SYSTEM, (q) => q.many(CANDIDATES_SQL, [providerId, extractorVersion, maxDocs]));
-  const totals = { considered: candidates.length, downloaded: 0, fromStore: 0, filled: 0, review: 0, noFields: 0, noText: 0, noDoc: 0, failed: 0, skipped: 0 };
+  const totals = { considered: candidates.length, downloaded: 0, fromStore: 0, boqFilled: 0, filled: 0, review: 0, noFields: 0, noText: 0, noDoc: 0, failed: 0, skipped: 0 };
 
   for (const t of candidates) {
     try {
@@ -147,6 +155,28 @@ export async function runEnrichment(db, opts = {}) {
 
       const extracted = extractFields(text);
       const terms = extractTerms(text);
+
+      // The bill of quantities, when this tender has none yet. Two sources,
+      // tried in order of certainty: the bid document's own item and quantity
+      // (every GeM bid states them), then a BOQ spreadsheet if the portal lets
+      // us have the file. A tender that already has BOQ lines is left alone.
+      let boq = { items: [], text: null };
+      if (t.boq_text == null) {
+        boq = extractBoq(text);
+        if (!boq.items.length) {
+          const sheet = docs.find((d) => isBoqDocument(d) && (d.url || d.stored));
+          if (sheet) {
+            const got = sheet.stored
+              ? await readStored(db, sheet, { anyType: true })
+              : await fetchPdf(sheet.url, { ...fetchOpts, requirePdf: false });
+            if (got.ok) {
+              const parsed = await parseBoqFile(got.buffer);
+              if (parsed.items.length) boq = { items: parsed.items, text: boqTextFrom(parsed.items) };
+              else log.info('boq spreadsheet yielded no lines', { tenderId: t.id, format: parsed.format, reason: parsed.reason });
+            }
+          }
+        }
+      }
       if (extracted.matched === 0 && terms.matched === 0) {
         await record(db, t.id, { status: 'no_fields', docUrl: doc.url, checksum: dl.checksum, extractorVersion, extracted: { ...extracted, terms } });
         totals.noFields++;
@@ -165,6 +195,7 @@ export async function runEnrichment(db, opts = {}) {
         paymentTerms: t.payment_terms == null ? terms.payment : null,
         deliveryTerms: t.delivery_terms == null ? terms.delivery : null,
         penaltyTerms: t.penalty_terms == null ? terms.penalty : null,
+        boqText: t.boq_text == null && boq.items.length ? boq.text : null,
       };
       const fieldsFilled = Object.entries(fill).filter(([, v]) => v != null).map(([k]) => k);
       const status = issues.length ? 'review' : (fieldsFilled.length ? 'filled' : 'no_fields');
@@ -180,11 +211,27 @@ export async function runEnrichment(db, opts = {}) {
                eligibility_summary = COALESCE(eligibility_summary, $5),
                payment_terms = COALESCE(payment_terms, $6),
                delivery_terms = COALESCE(delivery_terms, $7),
-               penalty_terms = COALESCE(penalty_terms, $8)
+               penalty_terms = COALESCE(penalty_terms, $8),
+               boq_text = COALESCE(boq_text, $9),
+               has_boq = (has_boq OR $9 IS NOT NULL)
              WHERE id = $1`,
             [t.id, fill.estimatedValue, fill.emdAmount, fill.tenderFee,
-              fill.eligibilitySummary, fill.paymentTerms, fill.deliveryTerms, fill.penaltyTerms]
+              fill.eligibilitySummary, fill.paymentTerms, fill.deliveryTerms, fill.penaltyTerms,
+              fill.boqText]
           );
+        }
+        // The line items themselves. Replaced wholesale, because they come from
+        // one file and a partial merge would interleave two readings of it.
+        if (fill.boqText) {
+          await q.query('DELETE FROM tender_boq_items WHERE tender_id = $1', [t.id]);
+          for (const i of boq.items) {
+            await q.query(
+              `INSERT INTO tender_boq_items (tender_id, item_code, item_name, quantity, unit, estimated_rate, total_amount)
+               VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+              [t.id, i.code ?? null, i.name, i.quantity ?? null, i.unit ?? null, i.rate ?? null, i.total ?? null]
+            );
+          }
+          totals.boqFilled += 1;
         }
         await recordTx(q, t.id, { status, docUrl: doc.url, checksum: dl.checksum, extractorVersion, fieldsFilled, extracted: { ...extracted, terms, decisions, issues } });
       });
@@ -212,11 +259,13 @@ export async function runEnrichment(db, opts = {}) {
  * user to download but there is no text layer in it, so it is refused here
  * rather than charged to the ledger as 'no_text'.
  */
-export async function loadStored(db, doc) {
+export async function loadStored(db, doc, { anyType = false } = {}) {
   const row = await db.withContext(SYSTEM, (q) =>
     q.maybeOne('SELECT bytes, checksum, content_type FROM tender_document_files WHERE document_id = $1', [doc.id]));
   if (!row) return { ok: false, reason: 'stored copy disappeared' };
-  if (!/pdf/i.test(row.content_type || '')) return { ok: false, reason: `stored copy is ${row.content_type || 'untyped'}, not a pdf` };
+  if (!anyType && !/pdf/i.test(row.content_type || '')) {
+    return { ok: false, reason: `stored copy is ${row.content_type || 'untyped'}, not a pdf` };
+  }
   const buffer = Buffer.isBuffer(row.bytes) ? row.bytes : Buffer.from(row.bytes);
   if (!buffer.length) return { ok: false, reason: 'stored copy is empty' };
   return { ok: true, buffer, checksum: row.checksum ?? createHash('sha256').update(buffer).digest('hex'), bytes: buffer.length };

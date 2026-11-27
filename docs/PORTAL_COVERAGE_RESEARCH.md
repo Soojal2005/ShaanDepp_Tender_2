@@ -304,3 +304,88 @@ listing already carried. Verified against the worst case for false positives —
 the prose-heavy "Tamil Nadu Transparency in Tenders" handbook that portal
 attaches to every tender — where the widened library still correctly extracts
 nothing.
+
+---
+
+## 10. Corrigenda, BOQ and terms — capture built 27 November 2026
+
+Three fields were empty for almost every tender. They had three different
+causes, and only one of them was the department's choice.
+
+### Corrigenda — the table was never written to
+
+`tender_corrigenda` had existed since migration 001 and held **0 rows**: no
+crawler, importer or job ever inserted one. The drawer tab, the download route
+and the RLS policies were all in place around a writer that was never built.
+
+What each portal actually publishes, verified live:
+
+| Portal | Corrigenda | Source |
+|---|---|---|
+| GePNIC (47 portals) | **captured** | The home page's "Latest Corrigendum" table — *Corrigendum Title, Reference No, Closing Date, Bid Opening Date*, refreshed every 15 minutes. Matched to stored tenders by reference number. |
+| POWERGRID | **captured** | The listing's own corrigendum column (`39998 dated Wed, 25-Nov-2026 12:57 PM`), plus each corrigendum's public page for the revised dates and the amendment letter. |
+| Telangana + Andhra (Vupadhi) | **captured** | The corrigendum JSON endpoint the crawler was already calling, whose entries were previously turned into tenders and discarded as corrigenda. |
+| Gujarat (nProcure) | **none published** | The listing's `Corrigendum :` label is present and empty on **400 of 400** rows, and the NIT page never mentions a corrigendum (3 sampled). Verified absence, not a gap. |
+| CPWD, ISRO, HPCL, BPCL, Bihar, GeM | not implemented | No public corrigendum source was identified for these in this pass. |
+
+Two findings shaped the design:
+
+- **The GePNIC corrigendum page is itself CAPTCHA-gated.**
+  `?page=FrontEndLatestActiveCorrigendums` is a search form that lists nothing
+  until a visitor types a verification code. The home-page block needs nothing,
+  which is why it is the source used.
+- **Neither a corrigendum number nor an issue date is universal.** GePNIC's
+  table has neither; POWERGRID has both but no revised dates. So migration 023
+  makes both optional, adds the revised closing and opening dates, and the
+  writer only ever *adds* detail — a pass that saw less cannot blank what
+  another captured. The subject is the one field every source provides.
+
+The revised dates are the point of most corrigenda, so the drawer shows them
+rather than leaving a bidder to notice the deadline moved.
+
+### BOQ — hardcoded empty, while 885 tenders had one published
+
+`cppp/normalize.js` and `gem/normalize.js` both set `boqItems: []` and
+`boqText: null` outright, so `tender_boq_items` held **0 rows** for every
+crawled tender. Meanwhile 894 stored documents are named `BOQ_*.xls` with
+`doc_type = "BOQ"` across 885 tenders — **every one with `url = NULL`**, because
+the file sits behind the GePNIC CAPTCHA. The page nonetheless told the reader
+"No bill of quantities was published for this tender", which was false for all
+885. That wording is corrected.
+
+Two readers now fill it:
+
+- **The GeM bid document.** Its text layer states the bid's own item and
+  quantity (`Item Category`, `Total Quantity`), or a contract period for a
+  services bid. Verified on 8 random live bids: **8 of 8** yielded a real item,
+  with correct quantities (11,500 bags of bleaching powder; 2 chillers) and a
+  period rather than a quantity for the services bids. That is a bill of
+  quantities for the ~45,000 GeM tenders whose PDF is downloaded anyway.
+- **A BOQ spreadsheet**, where a portal releases the file. The format is
+  detected from the bytes, not the extension, because NIC portals very often
+  serve an HTML table named `.xls`: `.xlsx` via ExcelJS, HTML tables via
+  cheerio, and CSV. A genuine BIFF `.xls` needs a reader this project does not
+  bundle, and is reported as such in the ledger rather than guessed at.
+
+A sheet whose columns cannot be identified yields nothing. A positional guess on
+an unknown sheet would put quantities in front of a bidder that nobody
+published, which is worse than an empty tab.
+
+### Eligibility and terms — two back-fill markers that could never clear
+
+Both crawl paths decided "already detailed" on a marker that stopped being true
+the moment new fields were added to the detail parsers.
+
+- **GePNIC** keyed it on `source_url IS NOT NULL`. 44,860 open tenders had one,
+  of which ~42,000 were read *before* the qualification and payment labels
+  existed — so they were permanently marked done and could never back-fill.
+  "Detailed" now also requires the eligibility to be present.
+- **The bespoke adapters** keyed it on *any* money field. Gujarat's listing
+  already carries the estimated value for 91% of its 3,926 tenders, so they were
+  all marked done and their detail page — the only place nProcure publishes the
+  EMD and the payment terms — was never opened. The EMD is the field only the
+  detail page can supply, so that is the marker now.
+
+`penalty_terms` stays NULL on every GePNIC portal because the detail page
+publishes no penalty or liquidated-damages field at all; GeM's comes from the
+ePBG block. A blank there is honest.

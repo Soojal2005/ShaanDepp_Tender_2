@@ -187,4 +187,68 @@ describe('tender PDF enrichment runner', () => {
     assert.equal(t.eligibility_summary, 'Captured from the portal'); // kept
     assert.match(t.delivery_terms, /Bid offer validity/);            // blank one still filled
   });
+  // --- the bill of quantities ------------------------------------------------
+  it('fills the BOQ from a GeM bid document, and flags the tender as having one', async () => {
+    const id = await tenderWithDoc(ctx.db, { docName: 'Bid document GEM/2026/B/1234567' });
+    const GEM_BOQ = `${GEM_BID} कुल कुल मा0ा मा0ा /Total Quantity 11500 व'तु व'तु (ेणी (ेणी /Item Category Stable Bleaching Powder GeMARPTS`;
+    const totals = await runEnrichment(ctx.db, opts({ extractText: fakeText(GEM_BOQ) }));
+    assert.ok(totals.boqFilled >= 1, `boqFilled was ${totals.boqFilled}`);
+    const row = await ctx.db.withContext(SYSTEM, (q) => q.one(
+      'SELECT boq_text, has_boq FROM tenders WHERE id = $1', [id]));
+    assert.match(row.boq_text, /Stable Bleaching Powder/);
+    assert.equal(row.has_boq, true);
+    const items = await ctx.db.withContext(SYSTEM, (q) => q.many(
+      'SELECT item_name, quantity FROM tender_boq_items WHERE tender_id = $1', [id]));
+    assert.equal(items.length, 1);
+    assert.equal(items[0].item_name, 'Stable Bleaching Powder');
+    assert.equal(Number(items[0].quantity), 11500);
+    assert.ok((await ledger(ctx.db, id)).fields_filled.includes('boqText'));
+  });
+
+  it('reads a BOQ spreadsheet when the bid document states no items', async () => {
+    // The NIT carries money but no item list; the tender's BOQ_*.xls does. On a
+    // GePNIC portal that file arrives through the relay, so it has no url.
+    const id = await ctx.db.withContext(SYSTEM, async (q) => {
+      const t = await q.one(
+        `INSERT INTO tenders (provider_id, source_id, title, status, has_documents)
+         VALUES ('tenderbook', $1, 'Drain work', 'Open', true) RETURNING id`,
+        [`S-${Math.random().toString(36).slice(2, 9)}`]
+      );
+      await q.query('INSERT INTO tender_documents (tender_id, name, url) VALUES ($1,$2,$3)',
+        [t.id, 'NIT Document', 'http://portal.test/nit.pdf']);
+      const d = await q.one('INSERT INTO tender_documents (tender_id, name, doc_type, url) VALUES ($1,$2,$3,NULL) RETURNING id',
+        [t.id, 'BOQ_344823.xls', 'BOQ']);
+      const sheet = Buffer.from(`<table>
+        <tr><th>S.No</th><th>Item Description</th><th>Qty</th><th>Unit</th></tr>
+        <tr><td>1</td><td>Supply of ductile iron pipes</td><td>300</td><td>metre</td></tr>
+      </table>`, 'utf8');
+      await q.query(
+        `INSERT INTO tender_document_files (document_id, tender_id, content_type, size_bytes, checksum, bytes)
+         VALUES ($1,$2,'application/vnd.ms-excel',$3,'boq-sum',$4)`,
+        [d.id, t.id, sheet.length, sheet]
+      );
+      return t.id;
+    });
+    await runEnrichment(ctx.db, opts({ extractText: fakeText(NIT) }));
+    const items = await ctx.db.withContext(SYSTEM, (q) => q.many(
+      'SELECT item_name, quantity, unit FROM tender_boq_items WHERE tender_id = $1', [id]));
+    assert.equal(items.length, 1, 'the BOQ spreadsheet was not read');
+    assert.equal(items[0].item_name, 'Supply of ductile iron pipes');
+    assert.equal(Number(items[0].quantity), 300);
+    assert.equal(items[0].unit, 'metre');
+  });
+
+  it('leaves a tender that already has BOQ lines alone', async () => {
+    const id = await tenderWithDoc(ctx.db, { docName: 'Bid document GEM/2026/B/9999999' });
+    await ctx.db.withContext(SYSTEM, async (q) => {
+      await q.query("UPDATE tenders SET boq_text = 'From the portal', has_boq = true WHERE id = $1", [id]);
+      await q.query("INSERT INTO tender_boq_items (tender_id, item_name) VALUES ($1, 'Captured earlier')", [id]);
+    });
+    const GEM_BOQ = `${GEM_BID} /Total Quantity 50 /Item Category Something else GeMARPTS`;
+    await runEnrichment(ctx.db, opts({ extractText: fakeText(GEM_BOQ) }));
+    const row = await ctx.db.withContext(SYSTEM, (q) => q.one('SELECT boq_text FROM tenders WHERE id = $1', [id]));
+    assert.equal(row.boq_text, 'From the portal');
+    const items = await ctx.db.withContext(SYSTEM, (q) => q.many('SELECT item_name FROM tender_boq_items WHERE tender_id = $1', [id]));
+    assert.deepEqual(items.map((i) => i.item_name), ['Captured earlier']);
+  });
 });
