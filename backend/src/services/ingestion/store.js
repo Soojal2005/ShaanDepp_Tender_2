@@ -64,9 +64,15 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
        publish_date = EXCLUDED.publish_date, prebid_date = EXCLUDED.prebid_date,
        submission_deadline = EXCLUDED.submission_deadline, opening_date = EXCLUDED.opening_date,
        status = EXCLUDED.status, has_boq = EXCLUDED.has_boq, has_documents = EXCLUDED.has_documents,
-       eligibility_summary = EXCLUDED.eligibility_summary, payment_terms = EXCLUDED.payment_terms,
-       delivery_terms = EXCLUDED.delivery_terms, penalty_terms = EXCLUDED.penalty_terms,
-       boq_text = EXCLUDED.boq_text, payload_checksum = EXCLUDED.payload_checksum, last_source_update = now()
+       -- Terms come either from the detail page (GePNIC) or from the bid PDF
+       -- (services/enrichment), so a listing-only crawl carries NULL for them
+       -- and must not erase what was captured — same rule as the money fields.
+       eligibility_summary = COALESCE(EXCLUDED.eligibility_summary, tenders.eligibility_summary),
+       payment_terms = COALESCE(EXCLUDED.payment_terms, tenders.payment_terms),
+       delivery_terms = COALESCE(EXCLUDED.delivery_terms, tenders.delivery_terms),
+       penalty_terms = COALESCE(EXCLUDED.penalty_terms, tenders.penalty_terms),
+       boq_text = COALESCE(EXCLUDED.boq_text, tenders.boq_text),
+       payload_checksum = EXCLUDED.payload_checksum, last_source_update = now()
      WHERE tenders.payload_checksum IS DISTINCT FROM EXCLUDED.payload_checksum
      RETURNING id, (xmax = 0) AS inserted`,
     [

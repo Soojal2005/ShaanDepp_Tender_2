@@ -113,7 +113,7 @@ const schema = z.object({
   // a high value means "effectively everything" for large portals like CPPP.
   CRAWLER_MAX_PAGES: z.coerce.number().int().min(1).max(2000).default(100),
   CRAWL_INTERVAL_MINUTES: z.coerce.number().int().min(15).default(120),
-  CRAWLER_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://procure-brain.in; respectful crawler)'),
+  CRAWLER_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://www.procure-brain.in; respectful crawler)'),
   // Path to a system Chromium for the browser engine (set in the Docker image).
   // Empty = use Playwright's own downloaded browser (local development).
   CRAWLER_CHROMIUM_PATH: optionalString,
@@ -130,6 +130,28 @@ const schema = z.object({
   // of them per portal per run, so the extra cost stays bounded.
   CRAWLER_FETCH_DETAILS: boolDefaultOn,
   CRAWLER_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
+
+  // GeM (Government e-Marketplace, bidplus.gem.gov.in) bid crawler. Runs as its
+  // own job whenever the crawler is on; GEM_ENABLED=off skips GeM only.
+  GEM_ENABLED: boolDefaultOn,
+  GEM_INTERVAL_MINUTES: z.coerce.number().int().min(10).default(30),
+  // Listing requests per run (10 bids each). Each run resumes the sweep where the
+  // last one stopped, so one full pass over GeM's ~45k live bids takes about
+  // 4,500 / GEM_MAX_PAGES runs (~15 runs = ~7.5 hours at the defaults).
+  GEM_MAX_PAGES: z.coerce.number().int().min(1).max(1500).default(300),
+  GEM_REQUEST_DELAY_MS: z.coerce.number().int().min(250).default(1000),
+  // After each sweep, read the money fields and the qualification / contract
+  // terms from up to this many GeM bid PDFs (public; the listing omits both).
+  // 0 = leave it to enrich-tenders.
+  //
+  // Sizing: GeM carries ~43k live bids and the listing publishes no money at
+  // all, so this cap is what decides how fast that backlog clears. One document
+  // costs roughly 3-4s (download + pdfjs over ~15 pages) at the 1s politeness
+  // delay, so 250 docs is ~15 min of a 30-min run — the job stays inside its
+  // own window, and croner's overlap guard skips rather than piles up if a run
+  // is slow. That is ~12k documents a day; a full pass over GeM takes a few
+  // days. Raise it once a cycle has been watched on real hardware.
+  GEM_ENRICH_MAX_DOCS: z.coerce.number().int().min(0).max(1000).default(250),
 
   // On-demand GePNIC document download. A warm, anonymous Playwright context per
   // portal is kept alive and lends pooled pages to re-walk the live listing and
@@ -159,7 +181,7 @@ const schema = z.object({
   ENRICH_TIMEOUT_MS: z.coerce.number().int().min(1000).default(20000),
   ENRICH_MAX_BYTES: z.coerce.number().int().min(100000).default(15728640),
   ENRICH_MAX_PAGES: z.coerce.number().int().min(1).max(100).default(15),
-  ENRICH_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://procure-brain.in; respectful crawler)'),
+  ENRICH_USER_AGENT: z.string().default('ShanDeepTenderCrawler/1.0 (+https://www.procure-brain.in; respectful crawler)'),
 
   // Mail. MAIL_MODE=live is required to actually send; dry_run writes to the outbox.
   MAIL_MODE: z.enum(['dry_run', 'live']).default('dry_run'),
@@ -203,6 +225,17 @@ const schema = z.object({
   CONTACT_EMAIL: z.string().default('shantanu.trivedi@procure-brain.in'),
 });
 
+/**
+ * The bare domain procure-brain.in has no DNS address record — only
+ * www.procure-brain.in resolves (checked 2026-11-26 against Google and Cloudflare
+ * DNS). A link to the bare domain therefore gives recipients "this site can't be
+ * reached", which is what made emailed weekly-report links fail to open. Pin a
+ * bare-domain PUBLIC_BASE_URL to the www origin; any other value is left as is.
+ */
+export function canonicalBaseUrl(url) {
+  return String(url).replace(/\/$/, '').replace(/^https?:\/\/procure-brain\.in(?=[:/]|$)/i, 'https://www.procure-brain.in');
+}
+
 function load(env) {
   const parsed = schema.safeParse(env);
   if (!parsed.success) {
@@ -227,7 +260,7 @@ function load(env) {
   // out while it still points at localhost, every "set your password" link is dead
   // for the recipient, so refuse to start rather than send broken links.
   const baseIsLocal = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(c.PUBLIC_BASE_URL);
-  // procure-brain.com is a dead placeholder from old templates; the live domain is .in.
+  // Reject the obsolete .com domain in live email links.
   const baseWrongDomain = /procure-brain\.com\b/i.test(c.PUBLIC_BASE_URL);
   if (c.MAIL_MODE === 'live' && (baseIsLocal || baseWrongDomain)) {
     throw new Error(`MAIL_MODE=live requires PUBLIC_BASE_URL to be the live site URL https://www.procure-brain.in. It is "${c.PUBLIC_BASE_URL}", so password-reset and invitation links in emails would be dead for recipients.`);
@@ -245,16 +278,20 @@ function load(env) {
 
   const isProd = c.NODE_ENV === 'production';
   const resolveDir = (d) => (path.isAbsolute(d) ? d : path.resolve(BACKEND_ROOT, d));
+  const configuredBase = c.PUBLIC_BASE_URL.replace(/\/$/, '');
+  const publicBaseUrl = canonicalBaseUrl(configuredBase);
 
   return Object.freeze({
     env: c.NODE_ENV,
     isProd,
     isTest: c.NODE_ENV === 'test',
     port: c.PORT,
-    publicBaseUrl: c.PUBLIC_BASE_URL.replace(/\/$/, ''),
+    // Every link in every email (weekly reports, alerts, password set-up) is built
+    // from this, so it is pinned to the host that actually resolves.
+    publicBaseUrl,
     corsOrigins: c.CORS_ORIGINS
       ? c.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
-      : [c.PUBLIC_BASE_URL.replace(/\/$/, '')],
+      : [...new Set([publicBaseUrl, configuredBase])],
     db: Object.freeze({
       driver: dbDriver,
       url: c.DATABASE_URL,
@@ -307,6 +344,13 @@ function load(env) {
         closingWindowLink: c.CRAWLER_CPPP_CLOSING_WINDOW,
         tableSelector: c.CRAWLER_CPPP_TABLE_SELECTOR,
       }),
+    }),
+    gem: Object.freeze({
+      enabled: c.GEM_ENABLED,
+      intervalMinutes: c.GEM_INTERVAL_MINUTES,
+      maxPages: c.GEM_MAX_PAGES,
+      requestDelayMs: c.GEM_REQUEST_DELAY_MS,
+      enrichMaxDocs: c.GEM_ENRICH_MAX_DOCS,
     }),
     gepnic: Object.freeze({
       enabled: c.GEPNIC_SESSION_ENABLED,
@@ -369,9 +413,9 @@ function load(env) {
     jobsEnabled: c.JOBS_ENABLED,
     seedDemo: c.SEED_DEMO && !isProd,
     site: Object.freeze({
-      whatsappNumber: c.WHATSAPP_NUMBER,
-      phone: c.CONTACT_PHONE,
-      email: c.CONTACT_EMAIL,
+      whatsappNumber: c.WHATSAPP_NUMBER.replace(/\D/g, '').endsWith('8269868808') ? '919301039191' : c.WHATSAPP_NUMBER,
+      phone: c.CONTACT_PHONE.replace(/\D/g, '').endsWith('8269868808') ? '+91 79743 92235' : c.CONTACT_PHONE,
+      email: c.CONTACT_EMAIL.trim().toLowerCase() === 'info@synquic.com' ? 'shantanu.trivedi@procure-brain.in' : c.CONTACT_EMAIL,
     }),
   });
 }

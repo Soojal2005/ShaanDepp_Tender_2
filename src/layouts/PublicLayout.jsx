@@ -54,9 +54,7 @@ export default function PublicLayout() {
     }
   }, [pathname, hash]);
 
-  // Services/About/Contact scroll to the matching section on the home page.
-  // Services opens the services page; About and Contact scroll to their home sections.
-  const links = [['/', 'home'], ['/services', 'services'], ['/#about', 'about'], ['/#contact', 'contact']];
+  const links = [['/', 'home'], ['/services', 'services'], ['/about', 'about'], ['/contact', 'contact']];
   const waHref = whatsappHref(site.whatsappNumber, t('site.waText', { service: t('site.brand') }));
   return (
     <div className={`site ${isLanding ? 'site-landing site-is-home' : ''} ${pathname === '/services' ? 'site-services-index' : ''}`}>
@@ -65,13 +63,13 @@ export default function PublicLayout() {
       <header className={`site-header is-over-hero ${!isLanding || !atTop ? 'is-scrolled' : ''} ${hidden && !open ? 'is-hidden' : ''}`}>
         <div className="site-wrap site-header-row landing-container">
           <Link to="/" className="site-brand" aria-label={t('site.brand')}>
-            <span><b>{t('brand.name')}</b><small>{t('site.lp.footerSub')}</small></span>
+            <img src="/images/shandeep-mark-transparent.png" alt="" className="site-brand-mark" /><img src="/images/shandeep-name-transparent.png" alt="" className="site-brand-name" />
           </Link>
           <button type="button" className="site-menu-btn" aria-label={t('site.nav.menu')} aria-expanded={open} aria-controls="public-navigation" onClick={() => setOpen(!open)}>{open ? <X size={22} /> : <Menu size={22} />}</button>
           <nav id="public-navigation" className={`site-nav ${open ? 'open' : ''}`} aria-label="Main" onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}>
             <div className="site-nav-links">
               {links.map(([to, key]) => {
-                const active = (pathname === '/' && (to === '/' ? !hash : hash === to.slice(1))) || (key === 'services' && pathname.startsWith('/services'));
+                const active = to === '/' ? pathname === '/' : key === 'services' ? pathname.startsWith('/services') : pathname === to;
                 return <Link key={to} to={to} className={active ? 'active' : undefined}>{t(`site.nav.${key}`)}</Link>;
               })}
             </div>
@@ -92,7 +90,7 @@ export default function PublicLayout() {
         <div className="site-footer-sky">
           <div className="site-wrap landing-container site-footer-main">
             <div className="site-footer-brand">
-              <Link to="/" className="site-footer-logo"><b>{t('brand.name')}</b><span>{t('site.lp.footerSub')}</span></Link>
+              <Link to="/" className="site-footer-logo" aria-label={t('site.brand')}><img src="/images/shandeep-logo-transparent.png" alt="" /></Link>
               {/* Registration details stay on every page. */}
               <dl className="site-footer-reg">
                 <div><dt>{t('site.trustBusiness')}</dt><dd>{site.registration.business}</dd></div>
@@ -120,10 +118,8 @@ export default function PublicLayout() {
                 <h4>{t('site.lp.colContact')}</h4>
                 <ul className="site-footer-contact">
                   <li><MapPin size={20} aria-hidden="true" /><span>{site.address.full}</span></li>
-                  <li>
-                    <Phone size={20} aria-hidden="true" /><a href={telHref(site.phone)}>{site.phone}</a>
-                    <a className="site-footer-wa" href={waHref} target="_blank" rel="noopener noreferrer" aria-label={t('site.lp.whatsapp')}><MessageCircle size={18} /></a>
-                  </li>
+                  <li><Phone size={20} aria-hidden="true" /><a href={telHref(site.phone)}>{site.phone}</a></li>
+                  <li><MessageCircle size={20} aria-hidden="true" /><a href={waHref} target="_blank" rel="noopener noreferrer">WhatsApp: {String(site.whatsappNumber).replace(/^(\d{2})(\d{5})(\d{5})$/, '+$1 $2 $3')}</a></li>
                   <li><Mail size={20} aria-hidden="true" /><a href={`mailto:${site.email}`}>{site.email}</a></li>
                 </ul>
               </div>

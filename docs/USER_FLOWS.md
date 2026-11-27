@@ -1,3 +1,9 @@
+# User flows
+
+What each kind of person can do in the system, from the public website through to the
+submission desk. Written as a walkthrough per role; the tender flow chart on the public
+site covers the same ground visually.
+
 1. Visitor (not signed in)
 Opens the public website (English or Hindi, switchable).
 Browses Services (8 groups, 81 service pages), About, the tender flow chart, and the Privacy, Terms and Disclaimer pages.
@@ -77,5 +83,3 @@ manager@demo.test
 owner@demo.test (Account Admin)
 subscriber@demo.test
 All use a shared demo password defined in the seed. Demo accounts are refused in production.
-
-I can turn this into a flowchart or a doc if you want one.

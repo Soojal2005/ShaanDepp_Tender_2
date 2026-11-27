@@ -44,6 +44,13 @@ describe('Bihar tender parsing', () => {
     assert.equal(dto.tenderValue, null);
   });
 
+  it('does not let a zero in one PAC field shadow a real amount in the other', () => {
+    // The feed has used both spellings. `currentpacamt ?? pacamt` would stop at
+    // a zero and discard the figure that was actually published.
+    const dto = parseBiharTender({ ...RAW_TENDER, currentpacamt: 0, pacamt: 85000000 });
+    assert.equal(dto.tenderValue, '85000000');
+  });
+
   it('leaves tenderValue null when pacamt is missing', () => {
     const dto = parseBiharTender({ ...RAW_TENDER, pacamt: undefined });
     assert.equal(dto.tenderValue, null);

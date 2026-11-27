@@ -9,7 +9,7 @@ The system is built and tested end to end. Everything below is something only Sh
 | 1 | **A new Tenderbook / Metalbook API key.** The key that was in the earlier prototype was exposed in its code and in files that were shared; treat it as compromised and do not reuse it. Confirm its expiry date (the old one was due 25 Oct 2026) | Shan-Deep, from Metalbook | Live tender data | Tenders come only from Excel upload or sample data |
 | 2 | **Confirmation from Metalbook** of: refresh frequency and call limits, whether a **results (awards) feed** is included in the licence, and whether documents (NIT, BOQ) can be downloaded through the API | Metalbook | Results and rate analysis; document links | Results use uploaded Excel; documents show names only |
 | 3 | **Microsoft 365 setup**: an administrator to complete [AZURE_M365_SETUP.md](AZURE_M365_SETUP.md) (app registration, Mail.Send consent, access policy) and give us tenant ID, client ID, client secret, sending mailbox | Shan-Deep's M365 admin | Real email | Email is written to files, never sent |
-| 4 | **DNS access** to add website, SPF, DKIM and DMARC records ([DNS_SPF_DKIM_DMARC.md](DNS_SPF_DKIM_DMARC.md)) | Whoever manages procure-brain.com | Website address, email deliverability | Site runs on a staging address |
+| 4 | **DNS access** to add website, SPF, DKIM and DMARC records ([DNS_SPF_DKIM_DMARC.md](DNS_SPF_DKIM_DMARC.md)) | Whoever manages procure-brain.in | Website address, email deliverability | Site runs on a staging address |
 | 5 | **A server or cloud account** in India and a login for it (or tell us your preferred provider) | Shan-Deep | Going live | Runs on our machine for review |
 | 6 | **An address for operations alerts** (feed failures, key expiry) | Shan-Deep | Ops emails | No ops emails |
 
@@ -21,7 +21,7 @@ The system is built and tested end to end. Everything below is something only Sh
 | 8 | **Hindi review.** All Hindi text (website and portal) is a first draft by our team. Someone fluent should read it, especially service names and the sentences on the home page | We will apply corrections the same day |
 | 9 | **Logo and brand assets** (logo files, colours, favicon) | The site uses a plain placeholder mark |
 | 10 | **Department and client logos for the logo wall**, only those you have permission to show | The wall currently lists department *names* only, with a note that it implies no association |
-| 11 | **Shan-Deep's own phone, email and WhatsApp number** for the public site | The site currently shows Synquic's contact details as placeholders. Replace before launch |
+| 11 | **Shan-Deep's own phone, email and WhatsApp number** for the public site | Done: the site shows Shan-Deep's details (phone +91 79743 92235, shantanu.trivedi@procure-brain.in). Confirm they are the ones you want published |
 | 12 | **Office address and any registration details** to show in the footer | Currently: Bhopal, business registration BHOP260407SE000586, GST 23APSPT2592R1ZR (from the proposal) |
 
 ## 3. Business decisions
@@ -44,7 +44,7 @@ The system is built and tested end to end. Everything below is something only Sh
 
 ## Things we deliberately did not do
 
-- The system does not scrape CPPP, GeM or state portals; tender data comes only from the licensed feed and Excel uploads you provide.
+- Tender data comes from three places: the licensed feed, Excel uploads you provide, and a crawler that reads the **public** pages of government e-procurement portals (the GePNIC network, GeM, and a few buyer-owned portals). The crawler never signs in, never defeats a captcha, and never fetches anything a portal's robots.txt disallows. Bid documents on the GePNIC portals are released only to registered bidders holding a digital signature, so those files are not downloaded; they are listed with a pointer to the portal.
 - No WhatsApp or SMS alerts (out of scope in the proposal). The website has a plain WhatsApp link and a call link only.
 - No automated bidding or GeM integration.
 - No payment collection or subscription billing; plans are assigned by an administrator.

@@ -112,9 +112,9 @@ the database-owner password:
 
 ```dotenv
 # Runtime: restricted app role through the transaction pooler.
-DATABASE_URL=postgresql://app_api_user.qtydolbquskvbpleudrm:ENCODED_APP_PASSWORD@aws-0-ap-northeast-2.pooler.supabase.com:6543/postgres?sslmode=require&uselibpqcompat=true
+DATABASE_URL=postgresql://app_api_user.PROJECT_REF:ENCODED_APP_PASSWORD@POOLER_HOST:6543/postgres?sslmode=require&uselibpqcompat=true
 # Release job: owner through the session pooler. DIRECT_URL is an alias for this variable.
-MIGRATION_DATABASE_URL=postgresql://postgres.qtydolbquskvbpleudrm:ENCODED_OWNER_PASSWORD@aws-0-ap-northeast-2.pooler.supabase.com:5432/postgres?sslmode=require&uselibpqcompat=true
+MIGRATION_DATABASE_URL=postgresql://postgres.PROJECT_REF:ENCODED_OWNER_PASSWORD@POOLER_HOST:5432/postgres?sslmode=require&uselibpqcompat=true
 APP_DB_PASSWORD=RAW_APP_PASSWORD
 DB_MIGRATE_ON_START=off
 DB_POOL_MAX=5

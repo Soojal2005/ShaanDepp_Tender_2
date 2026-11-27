@@ -69,14 +69,15 @@ The full list with owners is [CLIENT_INPUTS_CHECKLIST.md](CLIENT_INPUTS_CHECKLIS
 1. A **new** Tenderbook key, plus confirmation of: refresh rate and limits, whether the licence includes a **results feed**, and whether documents can be fetched through the API. The field mapping for real results (`services/ingestion/normalize.js`) was built from the vendor's documented shape and the sample payloads in the tests; **check it against the first real payload.**
 2. Microsoft 365 app registration, consent and access policy ([AZURE_M365_SETUP.md](AZURE_M365_SETUP.md)).
 3. DNS access ([DNS_SPF_DKIM_DMARC.md](DNS_SPF_DKIM_DMARC.md)) and a server in India.
-4. Shan-Deep's own phone, email and WhatsApp number (the site currently shows Synquic's as placeholders), brochure text, logos, a Hindi review.
+4. Confirmation of the published phone, email and WhatsApp number (Shan-Deep's own details are already in place), brochure text, logos, a Hindi review.
 
 ## 6. Security housekeeping still owed
 
 - The Tenderbook key that was in the original prototype was exposed in its source and in a shared ZIP. It is **not** in this repository or its history, but treat it as compromised and rotate it at Metalbook.
-- `ShanDeep_Tender_Intelligence_FullStack_v2.1.2_FINAL.zip` (the original package) still sits in the working folder of the machine this was built on. Delete it.
-- A developer's local `.env` may still hold old placeholder values (WhatsApp, KYB). None of those integrations exist any more. The current variable list is `.env.example` and `deploy/production.env.example`.
-- The repository is **public** if it is on GitHub under the account it was pushed to. It contains no secrets and no client documents, but decide whether you want it private.
+- Rotate every credential that was shared during development before go-live: the database app role password (`APP_DB_PASSWORD`), the SMTP password (`SMTP_PASS`) and the Tenderbook key. Rotating them is what makes the handover final, regardless of who held them before.
+- The WhatsApp and KYB variables are dead configuration; none of those integrations exist any more. The current variable list is `.env.example` and `deploy/production.env.example`, and those keys can be dropped from your environment file.
+- Check the repository's visibility on GitHub and set it to private if you want it private. It contains no secrets and no client documents.
+- Set `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` to your own values before the first boot; both are empty in the shipped environment file.
 - Change the bootstrap admin password on first sign-in and create a second Platform Admin.
 
 ## 7. Known limits and things not verified

@@ -20,8 +20,22 @@ const money = (db, id) => db.withContext(SYSTEM, (q) =>
   q.one('SELECT estimated_value, emd_amount, emd_status, tender_fee FROM tenders WHERE id = $1', [id]));
 const ledger = (db, id) => db.withContext(SYSTEM, (q) =>
   q.maybeOne('SELECT status, fields_filled FROM tender_enrichment WHERE tender_id = $1', [id]));
+const terms = (db, id) => db.withContext(SYSTEM, (q) =>
+  q.one('SELECT eligibility_summary, payment_terms, delivery_terms, penalty_terms FROM tenders WHERE id = $1', [id]));
 
 const NIT = 'Estimated Cost of Work : Rs. 1,50,00,000/- Earnest Money Deposit : Rs. 3,00,000/- Cost of Tender Document : Rs. 5,000/-';
+
+// A GeM bid document, bilingual the way the real text layer is (see
+// test/enrichment.terms.test.js for the full fixtures and why it looks like this).
+const GEM_BID = [
+  '\u0001बड सं?या / Bid Number : GEM/2026/B/1234567',
+  'पेशकश पेशकश वैधता वैधता /Bid Offer Validity (From End Date) 180 (Days)',
+  'अनुमािनत अनुमािनत /Estimated Bid Value in INR (Inclusive of all taxes) 4637018.71',
+  'ईएमड\u0013 ईएमड\u0013 /EMD Amount 92740',
+  'उ0ह\u0013ं उ0ह\u0013ं /Minimum Average Annual Turnover of the bidder (For the last 3 Financial Years) 100 Lakh (s)',
+  'एमएसई एमएसई /MSE Relaxation for Years Of Experience and Turnover Yes | Complete',
+  'ईपीबीजी /ePBG Percentage(%) 5.00 अविध अविध /Duration of ePBG required (Months). 26 (a). जेम',
+].join(' ');
 
 // A fake downloader/extractor so no network or real PDF is touched.
 const fakeFetch = (checksum = 'sum1') => async () => ({ ok: true, buffer: Buffer.from('x'), checksum, bytes: 1, contentType: 'application/pdf' });
@@ -82,5 +96,36 @@ describe('tender PDF enrichment runner', () => {
     const second = await runEnrichment(ctx.db, opts());
     // Everything filled/review/no_text at the current version is excluded.
     assert.equal(second.considered, 0);
+  });
+
+  it('fills the qualification and contract terms from a GeM bid document', async () => {
+    const id = await tenderWithDoc(ctx.db, { docName: 'Bid document GEM/2026/B/1234567' });
+    await runEnrichment(ctx.db, opts({ extractText: fakeText(GEM_BID) }));
+    const t = await terms(ctx.db, id);
+    assert.match(t.eligibility_summary, /Minimum average annual turnover: 100 Lakh \(s\)/);
+    assert.match(t.eligibility_summary, /MSE relaxation on experience and turnover: Yes \| Complete/);
+    assert.match(t.delivery_terms, /Bid offer validity: 180 \(Days\)/);
+    assert.match(t.penalty_terms, /Performance guarantee \(ePBG\): 5\.00 % of contract value/);
+    // GeM's template has no payment row, so this column stays NULL and the
+    // dossier can say so honestly.
+    assert.equal(t.payment_terms, null);
+    // The money fields come from the same document in the same pass.
+    const m = await money(ctx.db, id);
+    assert.equal(Number(m.estimated_value), 4637018.71);
+    assert.equal(Number(m.emd_amount), 92740);
+    const l = await ledger(ctx.db, id);
+    assert.equal(l.status, 'filled');
+    assert.ok(l.fields_filled.includes('eligibilitySummary'), `got ${l.fields_filled}`);
+    assert.ok(l.fields_filled.includes('penaltyTerms'), `got ${l.fields_filled}`);
+  });
+
+  it('never overwrites terms that are already stored', async () => {
+    const id = await tenderWithDoc(ctx.db, { docName: 'Bid document GEM/2026/B/7654321' });
+    await ctx.db.withContext(SYSTEM, (q) =>
+      q.query("UPDATE tenders SET eligibility_summary = 'Captured from the portal' WHERE id = $1", [id]));
+    await runEnrichment(ctx.db, opts({ extractText: fakeText(GEM_BID) }));
+    const t = await terms(ctx.db, id);
+    assert.equal(t.eligibility_summary, 'Captured from the portal'); // kept
+    assert.match(t.delivery_terms, /Bid offer validity/);            // blank one still filled
   });
 });

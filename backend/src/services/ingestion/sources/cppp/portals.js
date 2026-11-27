@@ -102,7 +102,20 @@ export const GEPNIC_PORTALS = [
   // (newest-first). The browser-driven adapter (sources/cpwd) opens it and walks
   // the first pages. CPWD publishes estimated value + EMD, so those are captured.
   { id: 'cpwd', name: 'CPWD (Central Public Works)', state: null, type: 'central_portal', baseUrl: 'https://etender.cpwd.gov.in', appPath: '/', adapter: 'cpwd', enabled: true },
+
+  // GeM (Government e-Marketplace): the public "All Bids" page loads its bids with
+  // a CSRF-guarded JSON POST that every visitor's browser makes, and robots.txt
+  // allows it (re-checked 2026-11-26; the earlier "active WAF" note does not apply
+  // to this listing). ~44k live bids, so it is crawled by its OWN job (`crawl-gem`,
+  // sources/gem) as a resumable closing-day sweep — never by crawl-gepnic. Bid PDFs
+  // are public, so every GeM bid carries a downloadable document. Its source_url
+  // IS that PDF (`sourceUrlIsDocument`), so the "Open on source portal" link uses
+  // the All Bids page instead (see tenderPortalUrl).
+  { id: 'gem', name: 'GeM (Government e-Marketplace)', state: null, type: 'gem', baseUrl: 'https://bidplus.gem.gov.in', appPath: '/all-bids', adapter: 'gem', sourceUrlIsDocument: true, enabled: true },
 ];
+
+/** Adapters crawled by a dedicated job of their own, so crawl-gepnic skips them. */
+export const OWN_JOB_ADAPTERS = new Set(['gem']);
 
 /** Build the per-portal options the browser client / runner need. */
 export function portalClientOptions(portal) {
@@ -117,6 +130,9 @@ export function portalClientOptions(portal) {
 
 export const enabledPortals = () => GEPNIC_PORTALS.filter((p) => p.enabled);
 
+/** The enabled portals the shared crawl-gepnic job walks (not those with their own job). */
+export const sweepPortals = () => enabledPortals().filter((p) => !OWN_JOB_ADAPTERS.has(p.adapter));
+
 /** The portal registry entry for a provider id, or null. */
 export const portalById = (id) => GEPNIC_PORTALS.find((p) => p.id === id) ?? null;
 
@@ -130,6 +146,26 @@ export const isGepnicProvider = (id) => {
   const p = portalById(id);
   return Boolean(p && !p.adapter);
 };
+
+// An internal key (POWERGRID's tender GUID) rather than a number bidders use.
+const OPAQUE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The portal's own Tender / Bid ID for a crawled tender, to show beside its
+ * reference number. Every crawler stores it as `source_id` — GePNIC's
+ * "2026_PWD_123456_1" (the ID bidders search the portal by), Bihar/nProcure/
+ * Vupadhi/CPWD's numeric tender IDs — while `tender_no` holds the department's
+ * reference / NIT number. Returns null when there is nothing extra to show: not a
+ * crawled portal (vendor feed, Excel), the ID equals the reference number already
+ * shown (ISRO, HPCL, BPCL, GeM), or it is an internal GUID (POWERGRID).
+ */
+export function portalTenderId(providerId, sourceId, tenderNo) {
+  if (!portalById(providerId)) return null;
+  const id = String(sourceId ?? '').trim();
+  if (!id || OPAQUE_ID.test(id)) return null;
+  if (id.toLowerCase() === String(tenderNo ?? '').trim().toLowerCase()) return null;
+  return id;
+}
 
 /**
  * A public portal URL to show the user for a tender, derived from its provider
@@ -155,3 +191,19 @@ export const portalPublicUrl = (id) => {
     return null;
   }
 };
+
+/**
+ * The "Open on source portal" link for a tender: its stored per-tender URL when
+ * that is a web page (ISRO/POWERGRID deep links, detail-fetched GePNIC links),
+ * else the portal's public page. For a portal whose source_url is the tender's
+ * document file (GeM's bid PDF), the stored URL would download a PDF instead of
+ * opening the portal, so the portal page wins there; the PDF stays reachable
+ * from the tender's Documents tab.
+ */
+export const sourceUrlIsDocument = (providerId) => Boolean(portalById(providerId)?.sourceUrlIsDocument);
+
+export function tenderPortalUrl(providerId, sourceUrl) {
+  const portal = portalPublicUrl(providerId);
+  if (portal && sourceUrlIsDocument(providerId)) return portal;
+  return sourceUrl ?? portal;
+}

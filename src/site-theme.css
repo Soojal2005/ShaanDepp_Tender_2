@@ -1226,3 +1226,123 @@ select.lp-pill { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://
     mask-image: var(--edge-mask);
   }
 }
+
+/* Public inner pages follow the same teal and mint palette as the home page. */
+.site:not(.site-landing) > main { background: #104b4c; color: #f5f1e7; }
+.site:not(.site-landing) .site-page { --ink: #f5f1e7; --text: #f5f1e7; --muted: #c3d8cf; --line: rgba(189,232,189,.3); --surface: #195c5b; color: #f5f1e7; }
+.site:not(.site-landing) .site-page h1, .site:not(.site-landing) .site-page h2, .site:not(.site-landing) .site-page h3 { color: #f5f1e7; }
+.site:not(.site-landing) .site-page a { color: #c2eac2; }
+.site:not(.site-landing) .site-page .site-sub, .site:not(.site-landing) .site-page .cell-sub, .site:not(.site-landing) .site-page .site-crumbs { color: #c3d8cf; }
+.site:not(.site-landing) .site-side-card, .site:not(.site-landing) .site-item-grid a, .site:not(.site-landing) .site-chip-list a, .site:not(.site-landing) .site-portal-list li { background: #195c5b; border-color: rgba(189,232,189,.3); color: #f5f1e7; }
+.site:not(.site-landing) .site-page .input, .site:not(.site-landing) .site-page .select, .site:not(.site-landing) .site-page .textarea { background: #104b4c; border-color: #6c9c91; color: #f5f1e7; }
+.site:not(.site-landing) .site-page .btn-outline { background: transparent; border-color: #a8d5bd; color: #f5f1e7 !important; }
+.site:not(.site-landing) .site-page .btn-primary { background: #bde8bd; border-color: #bde8bd; color: #103f40 !important; }
+.site:not(.site-landing) .site-points li:not(:has(svg))::before { background: #bde8bd; }
+.site-services-index .svb, .site-services-index .svb-body { background: #104b4c; color: #f5f1e7; }
+.site-services-index .svb-head { background: linear-gradient(#79ae9e, #79ae9e) 48px 100% / calc(100% - 96px) 2px no-repeat, #104b4c; }
+.site.site-services-index .svb-head h1, .site.site-services-index .svb-body h2, .site-services-index .svb-item b, .site-services-index .svb-item svg { color: #f5f1e7; }
+.site-services-index .svb-item small, .site-services-index .svb-empty { color: #c3d8cf; }
+.site.site-services-index .svb-item { border-color: rgba(189,232,189,.25); }
+.site.site-services-index .svb-item:hover, .site.site-services-index .svb-item:focus-visible { background: #236666; }
+.site-services-index .svb-search { background: #195c5b; border-color: #79ae9e; color: #d6eedb; }
+.site-services-index .svb-search input { color: #f5f1e7; }
+.site-services-index .svb-search input::placeholder { color: #c3d8cf; }
+
+/* Keep the brand prominent and consistent on every public page. */
+.site .site-header.is-over-hero .site-brand b { font-size: 38px; text-transform: uppercase; }
+.site .site-header.is-over-hero .site-brand small { font-size: 13px; }
+@media (max-width: 1080px) {
+  .site .site-header.is-over-hero .site-brand b { font-size: 28px; }
+  .site .site-header.is-over-hero .site-brand small { font-size: 10px; }
+}
+
+/* White enquiry cards keep labels and form controls legible against teal pages. */
+.site:not(.site-landing) .site-page .site-side-card {
+  --ink: #173f3d; --text: #263d38; --muted: #596b64; --line: #d7e0d8; --surface: #fff;
+  background: #fff; border-color: #d7e0d8; color: #263d38;
+}
+.site:not(.site-landing) .site-page .site-side-card h2,
+.site:not(.site-landing) .site-page .site-side-card h3 { color: #173f3d; }
+.site:not(.site-landing) .site-page .site-side-card .cell-sub,
+.site:not(.site-landing) .site-page .site-side-card .field-optional { color: #596b64; }
+.site:not(.site-landing) .site-page .site-side-card .field label,
+.site:not(.site-landing) .site-page .site-side-card .site-consent,
+.site:not(.site-landing) .site-page .site-side-card .site-form-feedback { color: #263d38; }
+.site:not(.site-landing) .site-page .site-side-card .input,
+.site:not(.site-landing) .site-page .site-side-card .select,
+.site:not(.site-landing) .site-page .site-side-card .textarea { background: #fff; border-color: #aebfb5; color: #173f3d; }
+.site:not(.site-landing) .site-page .site-side-card .btn-outline { background: #fff; border-color: #aebfb5; color: #173f3d !important; }
+.site:not(.site-landing) .site-page .site-side-card a:not(.btn) { color: #176050; }
+.site.site-services-index .site-header .site-header-row { width: 100%; max-width: 1440px; padding-inline: clamp(22px, 3.5vw, 56px); }
+@media (max-width: 1080px) {
+  .site .site-header.is-over-hero .site-nav { --ink: #173f3d; --text: #263d38; --surface: #fff; --line: #d7e0d8; }
+}
+
+/* Match the landing header spacing on interior pages and lift the enquiry card. */
+.site:not(.site-landing) .site-header.is-over-hero.is-scrolled { padding-block: 22px; }
+@media (min-width: 1081px) {
+  .site:not(.site-landing) .site-page .site-two-col > .site-side-card { transform: translate(52px, 0); }
+}
+@media (max-width: 720px) {
+  .site:not(.site-landing) .site-header.is-over-hero.is-scrolled { padding-block: 14px; }
+}
+
+/* Blend the inner-page header into the teal content below. */
+.site:not(.site-landing):not(.site-services-index) .site-header.is-over-hero.is-scrolled { background: #104b4c; box-shadow: none; }
+
+.site:not(.site-landing) .site-header.is-over-hero { border-bottom: 1px solid rgba(255, 255, 255, .85); }
+
+.about-team { margin-top: 42px; }
+.about-team h2 { margin-bottom: 18px; }
+.about-team-photos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.about-team-photos img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; object-position: center 30%; border: 1px solid rgba(189, 232, 189, .35); border-radius: 12px; }
+.about-team-photos img:first-child { object-position: center 37%; }
+@media (max-width: 480px) { .about-team-photos { gap: 10px; } .about-team-photos img { aspect-ratio: 3 / 4; } }
+
+/* The supplied trademarked artwork is used intact for the public wordmark. */
+.site .site-header.is-over-hero .site-brand-image { display: block; width: 118px; height: 76px; object-fit: contain; }
+.site .site-footer-logo img { display: block; width: min(240px, 100%); height: auto; }
+.site .site-header.is-over-hero { background: #06172c; }
+.site .site-header.is-over-hero.is-scrolled,
+.site:not(.site-landing):not(.site-services-index) .site-header.is-over-hero.is-scrolled,
+.site-services-index .site-header.is-over-hero.is-scrolled { background: #06172c; }
+.site .site-header.is-over-hero .btn-dark { background: #d8b15c; border-color: #d8b15c; color: #07182b !important; }
+.site .site-header.is-over-hero .btn-dark:hover { background: #eacb81; border-color: #eacb81; }
+.site .site-header.is-over-hero .site-nav-links a.active { border-bottom-color: #d8b15c; }
+.site .site-header.is-over-hero .site-nav-links a:hover { color: #eacb81; }
+@media (max-width: 720px) { .site .site-header.is-over-hero .site-brand-image { width: 92px; height: 59px; } }
+
+/* Horizontal treatment uses the supplied mark and name at a readable size. */
+.site .site-header.is-over-hero .site-brand { gap: 10px; }
+.site .site-header.is-over-hero .site-brand-mark { width: 58px; height: 64px; object-fit: contain; }
+.site .site-header.is-over-hero .site-brand-name { width: 165px; height: 63px; object-fit: contain; }
+.site .site-header.is-over-hero { padding-block: 12px; }
+.site:not(.site-landing) .site-header.is-over-hero.is-scrolled { padding-block: 12px; }
+@media (max-width: 720px) {
+  .site .site-header.is-over-hero .site-brand { gap: 5px; }
+  .site .site-header.is-over-hero .site-brand-mark { width: 40px; height: 44px; }
+  .site .site-header.is-over-hero .site-brand-name { width: 120px; height: 44px; }
+  .site:not(.site-landing) .site-header.is-over-hero.is-scrolled { padding-block: 10px; }
+}
+
+/* Blend the gold artwork into the site's teal header. */
+.site .site-header.is-over-hero,
+.site .site-header.is-over-hero.is-scrolled,
+.site:not(.site-landing):not(.site-services-index) .site-header.is-over-hero.is-scrolled,
+.site-services-index .site-header.is-over-hero.is-scrolled { background: #104b4c; }
+.site .site-header.is-over-hero .site-brand-mark,
+.site .site-header.is-over-hero .site-brand-name { mix-blend-mode: normal; }
+.about-team-member h3 { margin: 14px 0 3px; font-family: var(--sd-serif); font-size: 23px; }
+.about-team-member p { margin: 8px 0 0; color: #d4e4dc; line-height: 1.5; }
+.about-team-member .about-team-role { margin-top: 0; color: #bde8bd; font-size: 13px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+
+/* Let the landing hero show through the header at the top of the page. */
+.site.site-landing .site-header.is-over-hero:not(.is-scrolled) { background: transparent; box-shadow: none; }
+
+/* The sticky header slides out of view on scroll; match its underlying surface. */
+.site:not(.site-landing) { background-color: #104b4c; }
+
+.site:not(.site-landing) .site-page .site-contact-list svg { color: #bde8bd; flex: none; }
+
+.lp-touch-list .lp-touch-address { max-width: 430px; }
+

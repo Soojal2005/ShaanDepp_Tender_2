@@ -69,10 +69,18 @@ export function parseBiharTender(obj, state = 'Bihar', deptNames = null) {
   const publishedDate = toBiharDateStr(obj.currentTenderPublishDate) || null;
   const closingDate = toBiharDateStr(obj.currentbidEndDate ?? obj.currentBidEndDate) || null;
   const openingDate = toBiharDateStr(obj.currentbidOpenDate ?? obj.currentBidOpenDate) || null;
-  // PAC = Probable Amount of Contract. Bihar's public feed does not publish it,
-  // so this stays null rather than being defaulted to 0.
-  const pac = obj.currentpacamt ?? obj.pacamt;
-  const tenderValue = pac != null && pac !== '' && pac !== 0 ? String(pac) : null;
+  // PAC = Probable Amount of Contract. Verified against the live feed on
+  // 27 November 2026: getTenderList returns `currentpacamt: null` on every row
+  // (907 of 907) and carries no EMD or fee field at all, so Bihar genuinely
+  // publishes no money on its public listing — this is non-disclosure by the
+  // source, not a capture gap. The value stays null rather than becoming 0.
+  //
+  // Both spellings are accepted because the feed has used each. Pick the first
+  // that is an actual amount: `??` alone would let a zero in one field shadow a
+  // real figure in the other.
+  const pac = [obj.currentpacamt, obj.pacamt]
+    .find((v) => v != null && v !== '' && Number(v) > 0) ?? null;
+  const tenderValue = pac == null ? null : String(pac);
 
   return { tenderId, refNo, title, organisationChain: department, publishedDate, closingDate, openingDate, tenderValue, state };
 }

@@ -33,7 +33,7 @@ The public landing page follows the supplied six-screen reference: a serif-heade
 
 ## Contact details are live, not the mockup's placeholders
 
-The reference screens show sample numbers (e.g. `+91 755 491 2345`, `info@shandeepadvisory.in`, a GST like `23ABCDE…`). The page does **not** hard-code those — phone, email, WhatsApp, business registration and GST all come from the server (`useSiteConfig` / site-config), so they stay correct and editable without a rebuild. The office address shows the general Bhopal, MP location and the office hours are a sensible default; confirm both with Shan-Deep (see CLIENT_INPUTS_CHECKLIST).
+The reference screens show sample numbers (e.g. `+91 755 491 2345`, `info@shandeepadvisory.in`, a GST like `23ABCDE…`). The page does **not** hard-code those — phone, email, WhatsApp, address, business registration and GST all come from one place in the frontend (`src/site/contact.js`, read through `useSiteConfig`), so the published details cannot be overridden by a stale server or environment value. Changing them is a code edit plus a rebuild, which is the trade made deliberately after wrong details reached the live site. The office address shows the general Bhopal, MP location and the office hours are a sensible default; confirm both with Shan-Deep (see CLIENT_INPUTS_CHECKLIST).
 
 ## Decisions worth knowing
 

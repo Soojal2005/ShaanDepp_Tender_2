@@ -279,6 +279,10 @@ describe('ingestion admin API', () => {
     assert.equal((await platform.get('/admin/ingestion/status')).status, 200);
   });
 
+  it('keeps coverage behind the platform-admin permission', async () => {
+    assert.equal((await subscriber.get('/admin/ingestion/coverage')).status, 403);
+  });
+
   it('reports status without ever exposing the API key', async () => {
     const res = await platform.get('/admin/ingestion/status');
     assert.equal(res.body.tenderbook.configured, true);
@@ -294,6 +298,22 @@ describe('ingestion admin API', () => {
     assert.equal(status.body.tenderbook.lastTenders.status, 'success');
     const audit = await platform.get('/admin/audit?limit=20');
     assert.ok(audit.body.events.some((e) => e.action === 'ingestion.run'));
+  });
+
+  it('reports field coverage per provider, so a blank can be told from a gap', async () => {
+    const res = await platform.get('/admin/ingestion/coverage');
+    assert.equal(res.status, 200);
+    assert.ok(Array.isArray(res.body.byProvider));
+    const row = res.body.byProvider[0];
+    // Every money/terms column is reported as a count against open_tenders, so
+    // "not disclosed" can be audited instead of taken on trust.
+    for (const key of ['provider_id', 'open_tenders', 'estimated_value', 'emd_amount', 'tender_fee',
+      'eligibility', 'payment_terms', 'delivery_terms', 'penalty_terms', 'documents']) {
+      assert.ok(key in row, `coverage row is missing ${key}`);
+    }
+    assert.ok(row.open_tenders >= row.estimated_value, 'a count cannot exceed the row total');
+    assert.equal(typeof res.body.openTenders, 'number');
+    assert.ok(res.body.notes.eligibility.length > 0, 'the page needs to explain what a blank means');
   });
 
   it('lets an administrator map a queued department and fixes the tenders already stored', async () => {
