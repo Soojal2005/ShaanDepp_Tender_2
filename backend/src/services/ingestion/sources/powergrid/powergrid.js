@@ -101,9 +101,14 @@ const DETAIL_LABELS = {
   preQualification: /^pre.?qualification criteria$/,
   location: /^location of work$/,
   pincode: /^pin ?code$/,
-  tenderFee: /^tender fee$/,
-  tenderValue: /^tender value$/,
-  emdAmount: /^tender emd$/,
+  // POWERGRID prints exactly "Tender Fee", "Tender Value" and "Tender Emd"
+  // (verified live, 27 November 2026), so these stay tight -- a loose "^tender
+  // fee" would also match a "Tender Fee Exemption" row and read its Yes/No as
+  // the amount. The optional bracket is there because a unit suffix such as
+  // "(INR)" is the one variation these pages are likely to grow.
+  tenderFee: /^tender (?:fee|document fee)(?:\s*\(.*\))?$/,
+  tenderValue: /^(?:tender|estimated|contract) value(?:\s*\(.*\))?$/,
+  emdAmount: /^(?:tender emd|emd|bid security|earnest money)(?:\s*\(.*\))?$/,
   prebidDate: /^pre bid meeting date$/,
   openingDate: /^bid open date$/,
   category: /^product category$/,

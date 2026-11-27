@@ -198,3 +198,109 @@ The full GePNIC network (CPPP, eTenders, Defence, 11 PSUs, 25 states, 8 UTs) + G
 ---
 
 *Scope note: this document assesses portal reachability and legal/technical crawlability for public tender-discovery data. It is not a certification that every listed buyer currently has an open NCB notice, nor a statement that any authenticated bid submission was tested.*
+
+---
+
+## 9. Money-label audit, 27 November 2026
+
+A user opened a tender whose PDF plainly stated an estimated bid value while the
+dossier showed none. The investigation covered every crawler, not only the one
+that produced that tender, and found two separate defects of the same family —
+a label the portal really prints that our pattern did not accept.
+
+### Defect 1 — GeM: the bare "Estimated Bid Value"
+
+GeM writes the figure two ways:
+
+```
+Estimated Bid Value in INR (Inclusive of all taxes) 5210850.96
+Estimated Bid Value 64000
+```
+
+The pattern required `in INR`, so the second form was dropped and the tender
+showed no price. Live evidence from the bid document the user had open:
+
+```
+Estimated Bid Value 64000 मूYयांकन ... /Evaluation Method Total value wise evaluation
+extractor -> value=null
+```
+
+The boilerplate sentence *"Estimated Bid Value indicated above is being
+declared solely for guidance…"* carries no figure of its own and is still
+refused, by a negative lookahead rather than by the `in INR` requirement.
+
+Re-measured on random live GeM bid documents after the fix: **PDF stated a
+value 3, extractor got 3, parser missed 0, sanity blocked 0** (20 sampled), and
+on a separate EMD pass **EMD stated 8, extracted 8, missed 0** (18 sampled).
+
+### Defect 2 — POWERGRID: an invisible byte
+
+`parsePowergridDetail` returned `tenderValue: null` for a page whose table
+plainly read `tender value => 116691361`. The cause was not the logic:
+
+```
+tenderValue: /^tender value^H/        <- 0x08, a literal backspace
+```
+
+A tool had written `\b` into the pattern as a raw backspace byte. The file looks
+correct in every editor and in `git diff`; `grep -P '\x08'` also reported
+nothing. Only `cat -A` showed it. This was the second occurrence of the same
+accident (an earlier one hit four patterns at once), so the suite now carries
+`backend/test/source-hygiene.test.js`, which fails on any raw control character
+under `src/`. Characters genuinely needed inside a string must be written as
+escape sequences.
+
+After the fix, live: `parsed -> value=116691361 emd=0 fee=25000`.
+
+Note that POWERGRID prints `0` where it discloses nothing. `toMoney` maps zero
+to NULL, so those tenders stay honestly blank rather than claiming a value of
+₹0; `toFee` keeps zero, because a free tender document is a real answer.
+
+### Relayed documents are now read for money as well
+
+The enrichment runner only ever fetched a document url. A GePNIC bid document
+has no url — it is released after a visitor answers the portal's verification
+code, and is then kept in `tender_document_files`. For those ~48,000 tenders the
+stored copy is the **only** public statement of the estimated value and EMD, so
+the runner now reads a stored copy too: no network call, no second CAPTCHA, and
+one user's answer fills the money for that tender for everyone. A stored copy
+that is a zip bundle rather than a PDF is refused instead of being charged to
+the ledger as "no text". `EXTRACTOR_VERSION` is `3`, so every tender ledgered at
+v1 or v2 — including `no_doc` rows written before stored copies counted — is
+reconsidered.
+
+### The synonym library
+
+Departments write their own notices, so the same figure appears under many
+names. A label the library does not know is a field the dossier reports as "Not
+Disclosed by Department" while the document states it plainly. The PDF
+extractor now accepts, with one test per phrasing (60 tests in
+`enrichment.fields.test.js`):
+
+- **Estimated value** — Estimated Cost / Value / Amount / Price, Estimated
+  Contract / Bid / Tender / Project Value, Estimated Cost of Work, Estimated
+  Cost put to Tender, Estd. Cost, Est. Value, Amount (or Value, or Cost) Put to
+  Tender, Probable Amount of Contract, PAC, ECV, Value of (the) Work / Tender /
+  Contract / Bid / Procurement, Cost of (the) Work, (Total) Contract Value, Work
+  Value, Project Cost, Tender Value, Tender Amount, Bid Value, Approx. Cost /
+  Value / Amount.
+- **EMD** — Earnest Money (Deposit) (Amount), EMD, E.M.D., EMD Amount, Bid
+  Security (Amount / Deposit / Declaration), Tender Security, Bid Guarantee, Bid
+  Bond. A bare "Security Deposit" is deliberately excluded: that is the
+  performance security taken from the winner, a much larger number.
+- **Tender fee** — Tender / Bid / Bidding (Document) Fee, Cost or Price of
+  (Tender / Bid / RFP / RFQ) Document, Document Cost / Price / Download Cost,
+  (e-)Tender / Bid / Bidding Processing Fee, Tender or Bid Form Cost.
+
+The same widening was applied to the per-portal parsers: GePNIC
+(`cppp.js` — a bare "emd" is deliberately absent, since it would match "EMD
+Exemption Allowed" and read a Yes/No as the amount), nProcure, Vupadhi and
+POWERGRID.
+
+Breadth is only safe because of what follows extraction: absolute plausibility
+bounds, an EMD-to-value ratio check that sends a mismatched pair to the review
+queue, and writes that fill a NULL column and never overwrite a figure the
+listing already carried. Verified against the worst case for false positives —
+the prose-heavy "Tamil Nadu Transparency in Tenders" handbook that portal
+attaches to every tender — where the widened library still correctly extracts
+nothing.

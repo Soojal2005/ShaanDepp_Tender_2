@@ -4,12 +4,22 @@
  * NIT or bid PDF. For each candidate tender: pick the most
  * notice-like document, download it into memory, pull the text layer, run the
  * deterministic field patterns, sanity-check the numbers, fill only the columns
- * that are still NULL, and record the outcome in `tender_enrichment`. The PDF is
- * never stored — only the few extracted numbers and a checksum survive.
+ * that are still NULL, and record the outcome in `tender_enrichment`. A PDF
+ * fetched over the network is never stored — only the few extracted numbers and
+ * a checksum survive.
+ *
+ * Two kinds of document reach this code. Most are a public url we can fetch.
+ * The rest are copies already in `tender_document_files`, put there when a user
+ * answered a GePNIC portal's verification code through the relay: on those
+ * ~45 portals the bid document is the ONLY public statement of the estimated
+ * value and EMD, and it has no fetchable url at all. Reading those stored bytes
+ * costs no network call and no second CAPTCHA, so one user's answer fills the
+ * money for that tender for everyone.
  *
  * Everything that touches the network or a PDF is injectable so the pipeline can
  * be tested end to end without either.
  */
+import { createHash } from 'node:crypto';
 import { config } from '../../config.js';
 import { log } from '../../log.js';
 import { downloadPdf } from './fetch.js';
@@ -25,9 +35,20 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // reconsidered on the next run.
 // v2: also reads the qualification / contract terms (see ./terms.js), so every
 // tender processed by v1 is worth a second pass.
-export const EXTRACTOR_VERSION = 2;
+// v3: also reads documents stored by the relay, and knows the two forms GeM
+// writes its estimated value in (a tender whose PDF states "Estimated Bid Value
+// 64000", with no "in INR", used to show no price at all). Every row ledgered at
+// v1 or v2 — including the 'no_doc' rows written before stored copies counted —
+// is worth another pass.
+export const EXTRACTOR_VERSION = 3;
 
-/** Choose the document most likely to be the tender notice (NIT). */
+/**
+ * Choose the document most likely to be the tender notice (NIT).
+ *
+ * A document is readable if it has a url we can fetch OR a stored copy. A
+ * stored copy is preferred over a url: the bytes are already here, so it needs
+ * no request to the portal at all.
+ */
 export function pickDocument(docs) {
   const score = (d) => {
     const s = `${d.name || ''} ${d.doc_type || ''}`.toLowerCase();
@@ -37,9 +58,10 @@ export function pickDocument(docs) {
     if (/corrigend|addend|amend/.test(s)) v -= 3;
     if (/boq|bill of quant|schedule/.test(s)) v -= 1;
     if (/\.pdf(\?|$)/.test((d.url || '').toLowerCase())) v += 1;
+    if (d.stored) v += 2;
     return v;
   };
-  return [...docs].filter((d) => d.url).sort((a, b) => score(b) - score(a))[0] || null;
+  return [...docs].filter((d) => d.url || d.stored).sort((a, b) => score(b) - score(a))[0] || null;
 }
 
 const CANDIDATES_SQL = `
@@ -50,12 +72,17 @@ const CANDIDATES_SQL = `
     FROM tenders t
     LEFT JOIN tender_enrichment e ON e.tender_id = t.id
    WHERE t.has_documents = true
-     -- has_documents only means the source LISTED documents. GePNIC lists its
-     -- files but releases them only to logged-in bidders, so those rows carry no
-     -- url and there is nothing here to download. Without this guard every such
-     -- tender would become a candidate, burn a slot that GeM needs and leave a
-     -- 'no_doc' ledger row behind.
-     AND EXISTS (SELECT 1 FROM tender_documents d WHERE d.tender_id = t.id AND d.url IS NOT NULL)
+     -- has_documents only means the source LISTED documents. A GePNIC portal
+     -- lists its files but hands them over only behind its verification code,
+     -- so those rows carry no url and there is nothing here to fetch -- unless
+     -- a user has already brought one through the relay, in which case the
+     -- bytes are in tender_document_files and reading them is free. Requiring
+     -- one or the other keeps tenders with neither out of the candidate set,
+     -- where they would burn a slot and leave a 'no_doc' ledger row behind.
+     AND EXISTS (SELECT 1 FROM tender_documents d
+                   LEFT JOIN tender_document_files f ON f.document_id = d.id
+                  WHERE d.tender_id = t.id
+                    AND (d.url IS NOT NULL OR f.document_id IS NOT NULL))
      AND t.status = 'Open'
      AND (t.estimated_value IS NULL OR t.emd_amount IS NULL OR t.tender_fee IS NULL
           OR t.eligibility_summary IS NULL OR t.payment_terms IS NULL
@@ -82,23 +109,31 @@ export async function runEnrichment(db, opts = {}) {
     extractText = extractPdfText,
     extractFields = extractTenderFields,
     extractTerms = extractTenderTerms,
+    readStored = loadStored,
     assess = assessFields,
     fetchOpts = { maxBytes: cfg.maxBytes, timeoutMs: cfg.timeoutMs, userAgent: cfg.userAgent },
   } = opts;
 
   const candidates = await db.withContext(SYSTEM, (q) => q.many(CANDIDATES_SQL, [providerId, extractorVersion, maxDocs]));
-  const totals = { considered: candidates.length, downloaded: 0, filled: 0, review: 0, noFields: 0, noText: 0, noDoc: 0, failed: 0, skipped: 0 };
+  const totals = { considered: candidates.length, downloaded: 0, fromStore: 0, filled: 0, review: 0, noFields: 0, noText: 0, noDoc: 0, failed: 0, skipped: 0 };
 
   for (const t of candidates) {
     try {
       const docs = await db.withContext(SYSTEM, (q) =>
-        q.many('SELECT name, doc_type, url FROM tender_documents WHERE tender_id = $1 AND url IS NOT NULL', [t.id]));
+        q.many(`SELECT d.id, d.name, d.doc_type, d.url,
+                       (f.document_id IS NOT NULL) AS stored, f.content_type
+                  FROM tender_documents d
+                  LEFT JOIN tender_document_files f ON f.document_id = d.id
+                 WHERE d.tender_id = $1
+                   AND (d.url IS NOT NULL OR f.document_id IS NOT NULL)`, [t.id]));
       const doc = pickDocument(docs);
       if (!doc) { await record(db, t.id, { status: 'no_doc', extractorVersion }); totals.noDoc++; continue; }
 
-      const dl = await fetchPdf(doc.url, fetchOpts);
+      // A stored copy is read straight out of the table; only a url is fetched.
+      const dl = doc.stored ? await readStored(db, doc) : await fetchPdf(doc.url, fetchOpts);
       if (!dl.ok) { await record(db, t.id, { status: 'failed', docUrl: doc.url, extractorVersion, error: dl.reason }); totals.failed++; continue; }
-      totals.downloaded++;
+      if (!doc.stored) totals.downloaded++;
+      else totals.fromStore++;
 
       // Unchanged document already processed at this version — nothing to do.
       if (t.e_checksum === dl.checksum && t.e_version === extractorVersion) { totals.skipped++; continue; }
@@ -166,6 +201,25 @@ export async function runEnrichment(db, opts = {}) {
 
   log.info('tender enrichment run', totals);
   return totals;
+}
+
+/**
+ * Read a document already stored by the relay. Returns the same shape as
+ * downloadPdf so the caller cannot tell the two apart.
+ *
+ * Only a PDF is worth handing to the text extractor. A relayed GePNIC download
+ * is sometimes a zip of the whole bid pack; that is a legitimate file for a
+ * user to download but there is no text layer in it, so it is refused here
+ * rather than charged to the ledger as 'no_text'.
+ */
+export async function loadStored(db, doc) {
+  const row = await db.withContext(SYSTEM, (q) =>
+    q.maybeOne('SELECT bytes, checksum, content_type FROM tender_document_files WHERE document_id = $1', [doc.id]));
+  if (!row) return { ok: false, reason: 'stored copy disappeared' };
+  if (!/pdf/i.test(row.content_type || '')) return { ok: false, reason: `stored copy is ${row.content_type || 'untyped'}, not a pdf` };
+  const buffer = Buffer.isBuffer(row.bytes) ? row.bytes : Buffer.from(row.bytes);
+  if (!buffer.length) return { ok: false, reason: 'stored copy is empty' };
+  return { ok: true, buffer, checksum: row.checksum ?? createHash('sha256').update(buffer).digest('hex'), bytes: buffer.length };
 }
 
 function record(db, tenderId, fields) {

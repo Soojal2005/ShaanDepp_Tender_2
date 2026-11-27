@@ -138,7 +138,12 @@ async function launchChromium({ headless = true, launchImpl = null } = {}) {
  * [label, value, label, value], so a plain pair walk reads them.
  */
 const DETAIL_LABELS = {
-  tenderValue: /^estimated contract value$/i,
+  // Prefix, not exact: the same page carries both "Estimated Contract Value"
+  // and "Estimated Contract Value(INR)", and some tenders show only the latter.
+  // The alternatives are the other wordings Telangana and Andhra departments
+  // use for the same row; "contract" is optional because several write plain
+  // "Estimated Value" or "Estimated Cost".
+  tenderValue: /^estimated\s*(?:contract|tender|bid)?\s*(?:value|cost|amount)/i,
   periodOfWork: /^period of completion/i,
   category: /^tender category$/i,
   tenderType: /^(?:tender type|bidding type)$/i,

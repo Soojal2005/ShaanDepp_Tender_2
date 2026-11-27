@@ -133,9 +133,21 @@ const DETAIL_LABELS = {
   formOfContract: ['form of contract'],
   category: ['tender category', 'product category'],
   workDescription: ['work description', 'tender title', 'work item title'],
-  tenderValue: ['tender value in', 'tender value'],
-  emdAmount: ['emd amount in', 'emd amount'],
-  tenderFee: ['tender fee in', 'tender fee'],
+  // The money labels. The first name in each list is what the standard NIC
+  // template prints ("Tender Value in ₹"); the rest are the variants other
+  // departments on the ~45 portals use. `read` tries them in order and a later
+  // name only fires when every earlier one is absent from the page, so breadth
+  // here cannot displace the canonical label -- it only stops a department's
+  // own wording from being reported as "Not Disclosed by Department".
+  // Deliberately absent: a bare "emd" (it would match "EMD Exemption Allowed"
+  // and read a Yes/No as the amount) and a bare "value" or "cost".
+  tenderValue: ['tender value in', 'tender value', 'estimated contract value', 'estimated bid value',
+    'estimated tender value', 'estimated cost', 'estimated value', 'estimated amount',
+    'probable amount of contract', 'amount put to tender', 'contract value', 'work value'],
+  emdAmount: ['emd amount in', 'emd amount', 'bid security amount', 'bid security',
+    'earnest money deposit', 'earnest money amount', 'earnest money'],
+  tenderFee: ['tender fee in', 'tender fee', 'tender document fee', 'bid document fee',
+    'cost of tender document', 'document fee', 'document cost', 'tender processing fee'],
   publishedDate: ['published date', 'e-published date'],
   closingDate: ['bid submission end date', 'bid submission closing date', 'closing date'],
   openingDate: ['bid opening date', 'tender opening date'],

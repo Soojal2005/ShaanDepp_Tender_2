@@ -47,8 +47,11 @@ export function parseNprocureRow(row, state = 'Gujarat') {
  * literal word "token" and is not required.
  */
 const DETAIL_LABELS = {
-  tenderValue: /^estimated cost value/i,
-  emdAmount: /^bid security\/?emd/i,
+  // nProcure's own wording is "Estimated Cost Value" on some tenders and
+  // "Estimated Contract Value" on others; the rest of the alternation covers
+  // the Gujarat departments that write the row their own way.
+  tenderValue: /^estimated\s*(?:cost|contract|tender|bid)?\s*(?:value|cost|amount)/i,
+  emdAmount: /^(?:bid security\/?emd|emd\/?bid security|earnest money)/i,
   tenderFee: /^bidding processing fee(?!\s+payable)/i,
   feePayableTo: /^bidding processing fee payable to/i,
   feePayableAt: /^bidding processing fee payable at/i,

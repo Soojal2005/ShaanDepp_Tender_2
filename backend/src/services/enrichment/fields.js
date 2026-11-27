@@ -20,24 +20,58 @@ const WINDOW = 80;
 // nearby.
 const MARKED = /(?:₹|rs\.?|inr)\s*\d[\d,]*(?:\.\d+)?\s*(?:crores?|lakhs?|lacs?|cr|lac)?|\d[\d,]*(?:\.\d+)?\s*(?:crores?|lakhs?|lacs?|\bcr\b|\blac\b)/i;
 
+// Every phrasing an Indian tender notice is known to use for each figure.
+// Departments write their own NITs, so the same number appears under a dozen
+// names; a label this library does not know is a field the dossier shows as
+// "Not Disclosed by Department" when the document plainly states it.
+//
+// Order matters: findField takes the first pattern that yields a number, so the
+// unambiguous phrasings come first and the loosest ones last. Breadth is safe
+// here only because of what follows extraction — the sanity bounds, the
+// EMD-to-value ratio check, and writes that only ever fill a NULL column.
 const LABELS = {
   estimatedValue: [
-    /Estimated\s+(?:Contract\s+)?(?:Cost|Value|Amount)(?:\s+(?:of|put\s+to)\s+(?:Work|Tender|Contract)s?)?/i,
-    /Value\s+of\s+(?:Work|Tender|Contract)s?/i,
-    /Approx(?:\.|imate)?\s+(?:Cost|Value)/i,
-    /Cost\s+of\s+Works?/i,
-    /Tender\s+Value/i,
+    // "Estimated Cost", "Estimated Contract Value", "Estimated Bid Value",
+    // "Total Estimated Project Cost", "Estimated Cost put to Tender",
+    // "Estimated Amount of Work", "Estimated Price".
+    /Estimated\s+(?:Contract\s+|Bid\s+|Tender\s+|Project\s+|Work\s+|Order\s+|Total\s+)*(?:Cost|Value|Amount|Price)(?:\s+(?:of|put\s+to)\s+(?:the\s+)?(?:Work|Tender|Contract|Bid|Project)s?)?/i,
+    // "Estd. Cost", "Est. Value" — the abbreviation is as common as the word.
+    /Est(?:d)?\.?\s+(?:Cost|Value|Amount)/i,
+    // "Amount Put to Tender", "Value put to bid", "Cost Put To Tender".
+    /(?:Amount|Value|Cost)\s+Put\s+to\s+(?:the\s+)?(?:Tender|Bid|Work|Contract)s?/i,
+    // "Probable Amount of Contract (PAC)" — the standard works-tender wording,
+    // and the acronym on its own, which many NITs use in the table header.
+    /Probable\s+Amount\s+of\s+(?:the\s+)?Contract/i,
+    /\bPAC\b(?:\s*\(?\s*(?:Rs|INR|₹)?\s*\)?)?/i,
+    // "ECV" — Estimated Contract Value, used throughout railway and PSU notices.
+    /\bECV\b/i,
+    /Value\s+of\s+(?:the\s+)?(?:Work|Tender|Contract|Bid|Procurement)s?/i,
+    /Cost\s+of\s+(?:the\s+)?Works?/i,
+    /(?:Total\s+|Approx(?:\.|imate)?\s+)?Contract\s+Value/i,
+    /(?:Work|Project)\s+(?:Value|Cost)/i,
+    /Tender\s+(?:Value|Amount)/i,
+    /Bid\s+Value/i,
+    /Approx(?:\.|imate)?\s+(?:Cost|Value|Amount)/i,
   ],
   emdAmount: [
-    /Earnest\s+Money(?:\s+Deposit)?/i,
-    /Bid\s+Security(?:\s+Amount)?/i,
+    // "Earnest Money Deposit", "Earnest Money Amount", "Earnest Money".
+    /Earnest\s+Money(?:\s+Deposit)?(?:\s+Amount)?/i,
+    // "Bid Security", "Bid Security Amount", "Bid Security Deposit".
+    // Deliberately NOT a bare "Security Deposit": that is the performance
+    // security taken from the winner, a different and much larger number.
+    /Bid\s+Security(?:\s+(?:Amount|Deposit|Declaration))?/i,
     /\bE\.?\s?M\.?\s?D\.?\b/i,
+    /Bid\s+(?:Guarantee|Bond)/i,
+    /Tender\s+Security/i,
   ],
   tenderFee: [
-    /(?:Cost|Price)\s+of\s+(?:Tender\s+)?Document(?:s)?/i,
-    /Tender\s+(?:Document\s+)?Fee/i,
-    /Document\s+(?:Fee|Cost|Download\s+Cost)/i,
-    /Tender\s+Processing\s+Fee/i,
+    // "Cost of Tender Document", "Price of Bid Document", "Cost of RFP Document".
+    /(?:Cost|Price|Fee)\s+of\s+(?:the\s+)?(?:Tender|Bid|Bidding|RFP|RFQ|e-?Tender)?\s*Document(?:s)?/i,
+    /(?:Tender|Bid|Bidding)\s+(?:Document\s+)?Fee/i,
+    /Document\s+(?:Fee|Cost|Price|Download\s+Cost|Download\s+Fee)/i,
+    // "Tender Processing Fee", "e-Tender Processing Fee", "Bidding Processing Fee".
+    /(?:e-?Tender|Tender|Bid|Bidding)\s+Processing\s+Fee/i,
+    /(?:Tender|Bid)\s+Form\s+(?:Cost|Price|Fee)/i,
   ],
 };
 
@@ -52,7 +86,15 @@ const LABELS = {
 // A GeM bid PDF always carries its bid number ("Bid Number : GEM/2026/B/8153983").
 const GEM_DOCUMENT = /\bGEM\/\d{4}\/[A-Z]\/\d+\b/;
 const GEM_LABELS = {
-  estimatedValue: [/Estimated\s+Bid\s+Value\s+in\s+INR(?:\s*\(\s*Inclusive\s+of\s+all\s+taxes\s*\))?/i],
+  // Both forms the portal actually uses, verified across live bid documents:
+  //   "Estimated Bid Value in INR (Inclusive of all taxes) 5210850.96"
+  //   "Estimated Bid Value 64000"
+  // The second form is why this is not anchored on "in INR": requiring that
+  // dropped the bare variant and showed no price on tenders whose PDF plainly
+  // states one. The negative lookahead keeps refusing the boilerplate sentence
+  // "Estimated Bid Value indicated above is being declared solely for ...",
+  // which carries no figure of its own.
+  estimatedValue: [/Estimated\s+Bid\s+Value(?!\s+indicated)(?:\s+in\s+INR(?:\s*\([^)]*\))?)?/i],
   emdAmount: [/\bEMD\s+Amount\b/i, ...LABELS.emdAmount],
   tenderFee: LABELS.tenderFee,
 };

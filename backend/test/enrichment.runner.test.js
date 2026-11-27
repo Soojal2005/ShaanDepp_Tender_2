@@ -119,6 +119,65 @@ describe('tender PDF enrichment runner', () => {
     assert.ok(l.fields_filled.includes('penaltyTerms'), `got ${l.fields_filled}`);
   });
 
+  // --- documents with no url, only a stored copy -----------------------------
+  // On the ~45 GePNIC portals the bid document has no fetchable url: it comes
+  // out only after a user answers the portal's verification code, and is then
+  // kept in tender_document_files. That stored copy is the ONLY public
+  // statement of the estimated value and EMD for those tenders, so enrichment
+  // has to read it — without any network call and without a second CAPTCHA.
+  async function tenderWithStoredDoc(db, { contentType = 'application/pdf', bytes = Buffer.from('%PDF-1.4 stored') } = {}) {
+    return db.withContext(SYSTEM, async (q) => {
+      const t = await q.one(
+        `INSERT INTO tenders (provider_id, source_id, title, status, has_documents)
+         VALUES ('tenderbook', $1, 'Drain work', 'Open', true) RETURNING id`,
+        [`S-${Math.random().toString(36).slice(2, 9)}`]
+      );
+      // url IS NULL, exactly as the GePNIC crawler stores it.
+      const d = await q.one('INSERT INTO tender_documents (tender_id, name, url) VALUES ($1,$2,NULL) RETURNING id', [t.id, 'NIT Document']);
+      await q.query(
+        `INSERT INTO tender_document_files (document_id, tender_id, content_type, size_bytes, checksum, bytes)
+         VALUES ($1,$2,$3,$4,'relay-sum',$5)`,
+        [d.id, t.id, contentType, bytes.length, bytes]
+      );
+      return t.id;
+    });
+  }
+
+  it('reads a relayed document that has no url, and fetches nothing', async () => {
+    const id = await tenderWithStoredDoc(ctx.db);
+    const refuse = async () => { throw new Error('the network must not be touched for a stored copy'); };
+    const totals = await runEnrichment(ctx.db, opts({ fetchPdf: refuse, extractText: fakeText(NIT) }));
+    assert.equal(totals.fromStore, 1);
+    assert.equal(totals.downloaded, 0);
+    const m = await money(ctx.db, id);
+    assert.equal(Number(m.estimated_value), 15000000);
+    assert.equal(Number(m.emd_amount), 300000);
+    assert.equal((await ledger(ctx.db, id)).status, 'filled');
+  });
+
+  it('refuses a stored copy that is a zip bundle rather than a pdf', async () => {
+    const id = await tenderWithStoredDoc(ctx.db, { contentType: 'application/zip', bytes: Buffer.from('PK\u0003\u0004zip') });
+    const totals = await runEnrichment(ctx.db, opts({ extractText: fakeText(NIT) }));
+    assert.equal(totals.fromStore, 0);
+    const l = await ledger(ctx.db, id);
+    assert.equal(l.status, 'failed');
+    assert.equal((await money(ctx.db, id)).estimated_value, null);
+  });
+
+  it('leaves a tender with neither a url nor a stored copy out of the candidate set', async () => {
+    await ctx.db.withContext(SYSTEM, async (q) => {
+      const t = await q.one(
+        `INSERT INTO tenders (provider_id, source_id, title, status, has_documents)
+         VALUES ('tenderbook', $1, 'Listed but not released', 'Open', true) RETURNING id`,
+        [`S-${Math.random().toString(36).slice(2, 9)}`]
+      );
+      await q.query('INSERT INTO tender_documents (tender_id, name, url) VALUES ($1,$2,NULL)', [t.id, 'NIT Document']);
+    });
+    const totals = await runEnrichment(ctx.db, opts());
+    // No 'no_doc' ledger row is written and no slot is burned on it.
+    assert.equal(totals.noDoc, 0);
+  });
+
   it('never overwrites terms that are already stored', async () => {
     const id = await tenderWithDoc(ctx.db, { docName: 'Bid document GEM/2026/B/7654321' });
     await ctx.db.withContext(SYSTEM, (q) =>
