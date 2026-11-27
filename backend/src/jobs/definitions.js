@@ -37,6 +37,10 @@ import { queueWatchlistReminders } from '../services/reminders.js';
 
 const SYSTEM = { scope: 'system' };
 const GEM_PROVIDER_ID = 'gem';
+// Bespoke adapters whose portal publishes a per-tender detail page worth
+// opening for the fields its listing omits (money, pre-qualification).
+const DETAIL_ADAPTERS = new Set(['powergrid']);
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -65,7 +69,8 @@ export function createJobs(db, deps = {}) {
       if (portal.adapter === 'bihar') return createBiharClient({ baseUrl: portal.baseUrl, state: portal.state });
       if (portal.adapter === 'vupadhi') return createVupadhiClient({ baseUrl: portal.baseUrl, state: portal.state });
       if (portal.adapter === 'isro') return createIsroClient({ baseUrl: portal.baseUrl, state: portal.state });
-      if (portal.adapter === 'powergrid') return createPowergridClient({ baseUrl: portal.baseUrl, state: portal.state });
+      // POWERGRID takes the detail-capture options (see DETAIL_ADAPTERS).
+      if (portal.adapter === 'powergrid') return createPowergridClient({ baseUrl: portal.baseUrl, state: portal.state, ...extra });
       if (portal.adapter === 'hpcl') return createHpclClient({ baseUrl: portal.baseUrl, state: portal.state });
       if (portal.adapter === 'bpcl') return createBpclClient({ baseUrl: portal.baseUrl, state: portal.state });
       if (portal.adapter === 'cpwd') return createCpwdClient({ baseUrl: portal.baseUrl, state: portal.state });
@@ -118,9 +123,20 @@ export function createJobs(db, deps = {}) {
           // already closed, so no run re-walks finished work; capped per run. Only
           // GePNIC portals do this — the custom adapters ignore these options.
           let extra = {};
-          if (crawler.fetchDetails && !portal.adapter) {
-            const done = await db.withContext(SYSTEM, (q) =>
-              q.many('SELECT source_id FROM tenders WHERE provider_id = $1 AND (source_url IS NOT NULL OR submission_deadline < now())', [portal.id]));
+          if (crawler.fetchDetails && (!portal.adapter || DETAIL_ADAPTERS.has(portal.adapter))) {
+            // What counts as "already detailed" differs by portal. GePNIC has no
+            // stable per-tender URL, so a stored source_url means its detail page
+            // was read. The bespoke adapters build a per-tender source_url from
+            // the listing itself, so for them that marker is always set and the
+            // real question is whether the money came through.
+            const done = await db.withContext(SYSTEM, (q) => q.many(
+              portal.adapter
+                ? `SELECT source_id FROM tenders WHERE provider_id = $1
+                     AND (submission_deadline < now() OR estimated_value IS NOT NULL
+                          OR emd_amount IS NOT NULL OR tender_fee IS NOT NULL)`
+                : `SELECT source_id FROM tenders WHERE provider_id = $1
+                     AND (source_url IS NOT NULL OR submission_deadline < now())`,
+              [portal.id]));
             extra = { fetchDetails: true, maxDetails: crawler.maxDetails, knownSourceIds: new Set(done.map((r) => r.source_id)) };
           }
           const client = makeCrawlerClient(portal, extra);

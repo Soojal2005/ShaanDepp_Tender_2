@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parsePowergridListing, createPowergridClient } from '../src/services/ingestion/sources/powergrid/powergrid.js';
+import { parsePowergridListing, parsePowergridDetail, createPowergridClient } from '../src/services/ingestion/sources/powergrid/powergrid.js';
 import { normalizeCpppTender } from '../src/services/ingestion/sources/cppp/normalize.js';
 
 // A faithful trim of the real apps.powergrid.in/pgciltenders/u/view-published-tender.aspx
@@ -65,7 +65,9 @@ describe('POWERGRID published-tenders parsing', () => {
   it('client requests the chosen window and returns parsed content', async () => {
     let called = '';
     const fetchImpl = async (url) => { called = url; return { ok: true, status: 200, text: async () => HTML }; };
-    const client = createPowergridClient({ fetchImpl, dt: 'onemonth' });
+    // fetchDetails off so this exercises the listing request on its own; the
+    // detail-capture behaviour has its own tests below.
+    const client = createPowergridClient({ fetchImpl, dt: 'onemonth', fetchDetails: false });
     const res = await client.tenders({ page: 0 });
     assert.match(called, /\/pgciltenders\/u\/view-published-tender\.aspx\?dt=onemonth$/);
     assert.equal(res.content.length, 2);
@@ -75,5 +77,88 @@ describe('POWERGRID published-tenders parsing', () => {
   it('throws a SourceError when the table has no parseable rows', async () => {
     const client = createPowergridClient({ fetchImpl: async () => ({ ok: true, status: 200, text: async () => '<table><tbody></tbody></table>' }) });
     await assert.rejects(() => client.tenders({ page: 0 }), /no parseable rows/);
+  });
+});
+
+// A faithful trim of a real per-tender detail page
+// (view-published-tender-details.aspx?tid=..., verified live 27 November 2026).
+// Labels are bilingual "English / हिंदी" and the money sits in plain 2-column
+// rows. Note Tender Value "0": POWERGRID prints a zero rather than omitting the
+// row, and a zero is not a published value.
+const DETAIL_HTML = `
+<table>
+  <tr><td>Tender Reference No (Specification No.) / निविदा</td><td>NR3/NT/G-OFFEQ/DOM/CP1/26/15935</td></tr>
+  <tr><td>Tender Description / निविदा विवरण</td><td>Supply of D.C. Earth Fault relays</td></tr>
+  <tr><td>Pre Qualification Criteria / पूर्व</td><td>Three similar supplies in the last five years</td></tr>
+  <tr><td>Location of Work / कार्य</td><td>ODISHA</td></tr>
+  <tr><td>Pin Code / पिन कोड</td><td>751016</td></tr>
+  <tr><td>Tender Fee / निविदा शुल्क</td><td>2500</td></tr>
+  <tr><td>Tender Value / निविदा मूल्य</td><td>0</td></tr>
+  <tr><td>Tender Emd / निविदा ई.एम.डी</td><td>99000</td></tr>
+  <tr><td>Pre Bid Meeting Date / प्री-बिड</td><td>Mon, 07-Dec-2026 11:00 AM</td></tr>
+  <tr><td>Bid Open Date / बोली</td><td>Sun, 13-Dec-2026 11:00 AM</td></tr>
+  <tr><td>Product Category / उत्पाद</td><td>Electrical</td></tr>
+  <tr><td>Tender Type / निविदा प्रकार</td><td>Open</td></tr>
+  <tr><td>Form of Contract / अनुबंध</td><td>Supply</td></tr>
+  <tr><td>Remarks / टिप्पणी</td><td>NA</td></tr>
+</table>`;
+
+describe('POWERGRID detail page (the money the index omits)', () => {
+  it('reads the money, pre-qualification and category from the bilingual labels', () => {
+    const d = parsePowergridDetail(DETAIL_HTML);
+    assert.equal(d.emdAmount, '99000');
+    assert.equal(d.tenderFee, '2500');
+    assert.equal(d.tenderValue, '0');
+    assert.equal(d.preQualification, 'Three similar supplies in the last five years');
+    assert.equal(d.category, 'Electrical');
+    assert.equal(d.tenderType, 'Open');
+    assert.equal(d.formOfContract, 'Supply');
+    assert.equal(d.pincode, '751016');
+  });
+
+  it('skips placeholder values rather than storing them', () => {
+    const d = parsePowergridDetail(DETAIL_HTML);
+    assert.ok(!('remarks' in d));
+  });
+
+  it('feeds the merged row through the normaliser, with a zero value left NULL', () => {
+    const [row] = parsePowergridListing(HTML, { baseUrl: 'https://apps.powergrid.in' });
+    Object.assign(row, parsePowergridDetail(DETAIL_HTML));
+    const { record } = normalizeCpppTender(row);
+    assert.equal(Number(record.emdAmount), 99000);
+    assert.equal(record.emdStatus, 'present');
+    assert.equal(Number(record.tenderFee), 2500);
+    // POWERGRID prints "0" for an undisclosed value; it must not become a real figure.
+    assert.equal(record.estimatedValue, null);
+    assert.equal(record.category, 'Electrical');
+    assert.match(record.eligibilitySummary, /Pre-qualification: Three similar supplies/);
+  });
+
+  it('returns nothing for an empty or unrecognised page', () => {
+    assert.deepEqual(parsePowergridDetail(''), {});
+    assert.deepEqual(parsePowergridDetail('<html><body><p>maintenance</p></body></html>'), {});
+  });
+
+  it('fetches detail pages only for tenders whose money we do not have', async () => {
+    const seen = [];
+    const fetchImpl = async (url) => {
+      seen.push(url);
+      return { ok: true, status: 200, text: async () => (url.includes('details') ? DETAIL_HTML : HTML) };
+    };
+    const rows = parsePowergridListing(HTML, { baseUrl: 'https://apps.powergrid.in' });
+    const allKnown = createPowergridClient({
+      fetchImpl, fetchDetails: true, requestDelayMs: 0,
+      knownSourceIds: new Set(rows.map((r) => r.tenderId)),
+    });
+    await allKnown.tenders({});
+    assert.equal(seen.filter((u) => u.includes('details')).length, 0,
+      'tenders whose money we already have are not re-fetched');
+
+    // With nothing known, every row's detail page is read and the money lands.
+    seen.length = 0;
+    const fresh = createPowergridClient({ fetchImpl, fetchDetails: true, requestDelayMs: 0 });
+    const res = await fresh.tenders({});
+    assert.equal(seen.filter((u) => u.includes('details')).length, rows.length);
+    assert.equal(res.content[0].emdAmount, '99000');
   });
 });

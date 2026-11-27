@@ -115,3 +115,45 @@ Legend: ✅ live · 🟢 added this session · ⏳ Phase B · 🟡 via gateway �
 3. First run: `crawl-gepnic` with `{ only: 'pmgsy' }` (then `beml`, `dnh`) to confirm new portals parse before a full sweep.
 4. Monitor ingestion health logs; `CRAWLER_MAX_DETAILS` (default 60) caps detail fetches per portal per run.
 5. Optionally pilot `ENRICH_ENABLED` against a non-GePNIC provider that exposes public PDFs.
+
+---
+
+## Money-field coverage — measured, 27 November 2026
+
+Everything below is measured against the production database or verified against
+the live portal, not inferred. Counts are **open** tenders.
+
+### Where the money actually stands
+
+| Source | Open | Value | EMD | Verdict |
+|---|---|---|---|---|
+| **GeM** | 43,332 | 447 (1%) | 1,187 (3%) | Bid PDF is public and carries EMD reliably. The enrichment sweep is the fix; it fills over a few days once deployed. Estimated value is genuinely absent on many bids — GeM's own PDF calls the figure "for guidance only". |
+| GePNIC (all portals) | 46,221 | 32,657 | high | 88% have had their detail page read. Of those, 80% carry a value; the other 20% were read and published none — genuine non-disclosure. |
+| GePNIC not yet detailed | 5,344 | — | — | No money at all because the detail page was never opened. Throughput-bound on `CRAWLER_MAX_DETAILS`, **not** on the listing walk (which already runs to `CRAWLER_MAX_PAGES`=100). 77% sit on two portals: Uttar Pradesh 2,621, Kerala 1,501. Cap raised 60 → 120. |
+| **CPWD** | 648 | 627 (97%) | 601 | Working; the listing itself publishes both. |
+| **POWERGRID** | 160 | 0 → fixed | 0 → fixed | Its per-tender detail page (`view-published-tender-details.aspx?tid=`) **is public** and publishes Tender Value, Tender EMD, Tender Fee, Pre Qualification Criteria, product category, tender type, form of contract and the pre-bid/opening dates. We were building that URL and never opening it. Detail capture now implemented and verified live: EMD on 3 of 4 sampled tenders, fee on 4 of 4. Note the portal prints `Tender Value 0` when undisclosed, which correctly stays NULL. |
+| Gujarat (nProcure) | 3,926 | 91% | **0** | The listing blob carries only value + deadline, no EMD. Each row has a `POST /view-nit-home` form (tender id + CSRF), so a detail page exists — but the homepage is an Angular app whose table arrives by XHR, and two probe attempts could not reach the detail page (no CSRF meta, no document body). **Needs a live interactive session** against the portal's own XHR endpoints. Not attempted blind. |
+| Telangana + Andhra (Vupadhi) | 4,363 | 80% | **0** | Same shape of problem, behind jCryption. `viewtender(<procId>)` ids are captured but no GET URL is known. Deferred for the same reason. |
+| **ISRO** | 113 | 0 | 0 | Verified live: the detail page (`homeTenderView?tenderId=`) is a 4.7 KB stub with two label/value pairs and no money. ISRO genuinely publishes none. Nothing to gain. |
+| HPCL / BPCL | 102 | 0 | 0 | No public per-tender page (HPCL's detail is a login-gated modal; BPCL's archive is behind an encrypted search). |
+| **Bihar** | 1,146 | 0 | 0 | Verified live: `getTenderList` returns `currentpacamt: null` on all 907 rows and has no EMD or fee field at all. Genuine non-disclosure, not a capture gap. |
+
+### What this means for the "Not Disclosed" label
+
+The honest split, as of today: on the GePNIC network a money blank is *usually*
+real (we have read 88% of detail pages and 20% of those publish no value). On
+GeM it was *mostly ours* and the sweep fixes it. On Gujarat/Telangana/Andhra the
+EMD blank is **entirely ours** and still open. On ISRO, HPCL, BPCL and Bihar it
+is entirely the source's.
+
+### Next steps, in value order
+
+1. **Gujarat (nProcure) EMD — 3,926 tenders.** Reverse-engineer the detail POST
+   with devtools open on the live site. The adapter already holds a Playwright
+   session and already POSTs to `/beforeLoginTenderTableList`, so the session and
+   CSRF handling exist; only the detail request is missing.
+2. **Vupadhi full listing + EMD — 4,363 tenders.** Needs the jCryption work that
+   Phase B deferred.
+3. **Watch one real crawl run** after the `CRAWLER_MAX_DETAILS` raise and confirm
+   the run still finishes inside its interval before raising it again.
+4. **BPCL full archive** behind the encrypted search (56 tenders — low value).

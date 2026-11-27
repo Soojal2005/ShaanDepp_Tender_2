@@ -118,10 +118,23 @@ const schema = z.object({
   // Empty = use Playwright's own downloaded browser (local development).
   CRAWLER_CHROMIUM_PATH: optionalString,
   CRAWLER_REQUEST_DELAY_MS: z.coerce.number().int().min(0).default(1500),
-  // Max detail pages fetched per GePNIC portal per run (new + open back-fill).
-  // The same budget now targets the open backlog, so each run's cost is unchanged;
-  // raise it to clear the backlog faster if crawl time allows.
-  CRAWLER_MAX_DETAILS: z.coerce.number().int().min(0).default(60),
+  // Max detail pages fetched per portal per run (new tenders + open back-fill).
+  //
+  // This is the one number that decides how fast money appears on a tender. The
+  // detail page is the only public place a GePNIC portal publishes estimated
+  // value, EMD and fee, so a tender that was never detailed has no money at all.
+  // Measured on production (27 Nov 2026): 5,344 of 46,221 open GePNIC tenders
+  // had never been detailed, and 77% of those sat on the two largest portals
+  // (Uttar Pradesh 2,621, Kerala 1,501). They were throughput-bound on THIS cap,
+  // not on the listing walk, which already goes up to CRAWLER_MAX_PAGES (100).
+  // At 60 per run those two portals alone needed about four days to clear.
+  //
+  // Raised to 120. Only a portal that actually has undetailed tenders spends the
+  // budget, so the extra cost lands on the few big portals rather than on all
+  // 47, and one detail page costs roughly 3-5s — a worst case of ~8 minutes for
+  // a big portal, inside the crawl interval. Raise further only after watching a
+  // real run's duration.
+  CRAWLER_MAX_DETAILS: z.coerce.number().int().min(0).default(120),
   // Open each NEW tender's detail page (in the live browser session) to capture
   // the public fields the listing omits: estimated value, EMD, fee, category,
   // tender type, source link. ON by default so the crawl fills every public field

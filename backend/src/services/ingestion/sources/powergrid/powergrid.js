@@ -12,10 +12,18 @@
  * Table columns (verified 2026-11-21):
  *   # | Tender Location | Tender Ref No / Tender Title | Doc Collection Upto /
  *   Tender Opening at | Published At | Tender Details (View link) | Corrigendum
- * The stable per-tender id is the `tid` GUID in the View link. Estimated value /
- * EMD / fee are not on the public index, so they stay NULL ("Not Disclosed").
+ * The stable per-tender id is the `tid` GUID in the View link. The index itself
+ * carries no money, but the per-tender detail page it links to
+ * (view-published-tender-details.aspx?tid=...) is also public and server-
+ * rendered, and DOES publish Tender Value, Tender EMD, Tender Fee, the
+ * pre-qualification criteria, product category, tender type and the pre-bid /
+ * opening dates. Verified live 27 November 2026. We were building that URL and
+ * never opening it, which is why all 160 open POWERGRID tenders showed no
+ * money at all. Detail capture is on when CRAWLER_FETCH_DETAILS is on and is
+ * bounded per run like the GePNIC one.
  *
- * parsePowergridListing is pure and exported for fixture-based tests.
+ * parsePowergridListing and parsePowergridDetail are pure and exported for
+ * fixture-based tests.
  */
 import * as cheerio from 'cheerio';
 import { config } from '../../../../config.js';
@@ -23,6 +31,8 @@ import { log } from '../../../../log.js';
 import { cleanText } from '../../normalize.js';
 import { SourceError } from '../../tenderbook.js';
 import { fetchHtml } from '../cppp/http.js';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const LIST_PATH = '/pgciltenders/u/view-published-tender.aspx';
 const DETAIL_BASE = '/pgciltenders/u/';
@@ -82,6 +92,63 @@ export function parsePowergridListing(html, { baseUrl = 'https://apps.powergrid.
 }
 
 /**
+ * The detail page's labels are bilingual, "English / हिंदी". We match on the
+ * English half, which is everything before the first slash.
+ */
+const DETAIL_LABELS = {
+  refNo: /^tender reference no/,
+  workDescription: /^tender description$/,
+  preQualification: /^pre.?qualification criteria$/,
+  location: /^location of work$/,
+  pincode: /^pin ?code$/,
+  tenderFee: /^tender fee$/,
+  tenderValue: /^tender value$/,
+  emdAmount: /^tender emd$/,
+  prebidDate: /^pre bid meeting date$/,
+  openingDate: /^bid open date$/,
+  category: /^product category$/,
+  tenderType: /^tender type$/,
+  formOfContract: /^form of contract$/,
+  state: /^state$/,
+};
+
+const EMPTY_VALUE = /^(?:na|n\/a|nil|none|-{1,2}|not applicable)$/i;
+
+/**
+ * Parse a POWERGRID per-tender detail page into extra dto fields. Pure.
+ *
+ * Only non-empty values are returned, so a caller can merge the result over a
+ * listing row without erasing what the listing already established.
+ * @param {string} html
+ * @returns {object} the fields found, e.g. { tenderValue, emdAmount, tenderFee, preQualification }
+ */
+export function parsePowergridDetail(html) {
+  const $ = cheerio.load(html || '');
+  const values = new Map();
+  $('tr').each((_, tr) => {
+    const cells = $(tr).children('td,th');
+    for (let i = 0; i + 1 < cells.length; i += 2) {
+      const raw = cleanText(cells.eq(i).text());
+      const value = cleanText(cells.eq(i + 1).text());
+      if (!raw || !value) continue;
+      // "Tender Value / निविदा मूल्य" -> "tender value"
+      const label = raw.split('/')[0].trim().toLowerCase();
+      if (label && !values.has(label)) values.set(label, value);
+    }
+  });
+
+  const out = {};
+  for (const [field, pattern] of Object.entries(DETAIL_LABELS)) {
+    const key = [...values.keys()].find((k) => pattern.test(k));
+    if (!key) continue;
+    const value = values.get(key);
+    if (EMPTY_VALUE.test(value)) continue;
+    out[field] = value;
+  }
+  return out;
+}
+
+/**
  * Build the POWERGRID client. Same interface as the other crawlers:
  * tenders({ page }) -> { content, totalElements, totalPages, page }.
  */
@@ -93,6 +160,11 @@ export function createPowergridClient(opts = {}) {
     fetchImpl = globalThis.fetch,
     userAgent = config.crawler?.userAgent,
     timeoutMs = config.crawler?.timeoutMs ?? 30_000,
+    // Detail-page capture: the money and pre-qualification live one click in.
+    fetchDetails = config.crawler?.fetchDetails ?? false,
+    maxDetails = config.crawler?.maxDetails ?? 60,
+    requestDelayMs = config.crawler?.requestDelayMs ?? 1_500,
+    knownSourceIds = null, // tenders whose money we already have
   } = opts;
   const root = baseUrl.replace(/\/$/, '');
 
@@ -105,7 +177,34 @@ export function createPowergridClient(opts = {}) {
     if (!content.length) {
       throw new SourceError('POWERGRID published-tender listing returned no parseable rows (portal layout may have changed).');
     }
-    log.info('powergrid crawl complete', { baseUrl: root, rows: content.length });
+
+    // Open each tender's public detail page for the fields the index omits.
+    // Bounded per run, paced, and failure-tolerant: a detail page that does not
+    // load leaves the listing-level row untouched, so this can never regress
+    // the crawl.
+    let detailed = 0;
+    if (fetchDetails) {
+      let left = maxDetails;
+      for (const row of content) {
+        if (left <= 0) break;
+        if (!row.detailUrl) continue;
+        if (knownSourceIds && knownSourceIds.has(row.tenderId)) continue;
+        left -= 1;
+        try {
+          const detailHtml = await fetchHtml(row.detailUrl, { fetchImpl, userAgent, timeoutMs });
+          const detail = parsePowergridDetail(detailHtml);
+          if (Object.keys(detail).length) {
+            Object.assign(row, detail);
+            detailed += 1;
+          }
+        } catch (err) {
+          log.warn('powergrid detail fetch failed', { tenderId: row.tenderId, error: err.message });
+        }
+        if (requestDelayMs) await sleep(requestDelayMs);
+      }
+    }
+
+    log.info('powergrid crawl complete', { baseUrl: root, rows: content.length, detailed });
     return { content, totalElements: content.length, totalPages: 1, page: 0 };
   }
 
