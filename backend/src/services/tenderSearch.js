@@ -24,6 +24,13 @@ export const filtersSchema = z.object({
   q: z.string().trim().max(300).optional(),
   scope: list(z.enum(['title', 'description', 'boq']), 3),
   exclude: z.string().trim().max(200).optional(),
+  // An identifier, on its own facet so it can be combined with every other
+  // filter and carried by a saved search and the export. Three characters is
+  // the floor, and it is enforced rather than quietly ignored: a fragment that
+  // short cannot use the trigram indexes of migration 022, so it would scan the
+  // whole catalogue (measured at 0.3-8 s) on a single keystroke, and one or two
+  // characters is not a recognisable id in any case.
+  tenderId: z.string().trim().min(3, 'enter at least 3 characters of the ID').max(120).optional(),
   departmentIds: list(intId),
   stateIds: list(intId),
   cityIds: list(intId),
@@ -66,6 +73,50 @@ export function parseQuery(text = '') {
   return { include, exclude };
 }
 
+// Our own reference as the dossier prints it, "TND-003421". The zeroes are
+// padding, so "TND-3421", "tnd 3421" and the bare padded form all mean tender
+// 3421.
+const OWN_REF = /^tnd[\s-]?0*(\d{1,9})$/i;
+// A LIKE pattern is built from user text, so its three special characters have
+// to be escaped or a pasted "100%_cotton" would match far too much.
+const likeEscape = (text) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/**
+ * A condition matching any of the three identifiers a user can be holding:
+ *
+ *  - our own reference printed on the dossier ("TND-003421"),
+ *  - the department's reference / NIT number (`tender_no`, e.g.
+ *    "NER/NT/W-CIVIL/DOM/H00/26/15962"),
+ *  - the portal's own Tender / Bid ID (`source_id`, e.g. "2026_PWD_123456_1"
+ *    on a GePNIC portal, "GEM/2026/B/8153983" on GeM) — the number a bidder
+ *    searches the portal by, and the one our own drawer tells them to copy.
+ *
+ * Matching is case-insensitive and on a fragment, because people paste the tail
+ * of a long NIT number, or type an id without its year prefix. Returns null for
+ * text with nothing in it to match on.
+ *
+ * @param {string} raw user text
+ * @param {(value:unknown)=>string} add registers a bind parameter, returns "$n"
+ */
+function idCondition(raw, add) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  const parts = [];
+  const own = text.match(OWN_REF);
+  if (own) parts.push(`t.id = ${add(Number(own[1]))}::bigint`);
+  if (text.length >= 3) {
+    // A fragment match, served by the trigram indexes of migration 022. Those
+    // take this from a 0.3-8 s sequential scan to a few milliseconds; below
+    // three characters a trigram index cannot be used at all, which is why the
+    // filter has a floor and the keyword box only treats a term as an id when
+    // it carries a digit.
+    const like = add(`%${likeEscape(text)}%`);
+    parts.push(`t.tender_no ILIKE ${like}`, `t.source_id ILIKE ${like}`);
+  }
+  if (!parts.length) return null;
+  return `(${parts.join(' OR ')})`;
+}
+
 /** Builds WHERE conditions for a filter set. `omit` leaves out one facet so its own counts stay useful. */
 function buildWhere(filters, { userId = null, orgId = null, omit = null } = {}) {
   const params = [];
@@ -87,12 +138,21 @@ function buildWhere(filters, { userId = null, orgId = null, omit = null } = {}) 
   for (const term of parsed.include) {
     const tsq = termQuery(term);
     const clause = matches(tsq, scope.map((s) => vectorOf[s]));
-    // A single bare term may also be a tender number / id.
-    if (parsed.include.length === 1 && !term.phrase) {
-      const p = add(term.text);
-      where.push(`(${clause} OR t.tender_no ILIKE ${p}::text || '%' OR t.source_id = ${p}::text)`);
-    } else where.push(clause);
+    // Someone who pastes an identifier into the keyword box means it as an
+    // identifier, so a single bare term is matched against the id columns too.
+    // Only a term carrying a digit, which every one of these ids does: that
+    // keeps an ordinary word search ("road") off the substring scan.
+    const asId = parsed.include.length === 1 && !term.phrase && /\d/.test(term.text)
+      ? idCondition(term.text, add)
+      : null;
+    where.push(asId ? `(${clause} OR ${asId})` : clause);
     rankParts.push(`ts_rank_cd(t.title_tsv, ${tsq}) * 2 + ts_rank_cd(t.desc_tsv, ${tsq})`);
+  }
+  // The identifier facet, which unlike the keyword box narrows rather than
+  // widens: it ANDs with everything else.
+  if (filters.tenderId) {
+    const cond = idCondition(filters.tenderId, add);
+    if (cond) where.push(cond);
   }
   // Exclusions look everywhere, whatever scope the positive terms use.
   for (const term of [...parsed.exclude, ...extraExclusions]) {

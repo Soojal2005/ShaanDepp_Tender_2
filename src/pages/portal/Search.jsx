@@ -161,6 +161,7 @@ export default function Search() {
   const [saving, setSaving] = useState(false);
   const [creatingAlert, setCreatingAlert] = useState(false);
   const [qText, setQText] = useState(filters.q);
+  const [tenderIdText, setTenderIdText] = useState(filters.tenderId);
   const [excludeText, setExcludeText] = useState(filters.exclude);
 
   const go = useCallback((next, { resetPage = true, keepTender = true } = {}) => {
@@ -169,15 +170,29 @@ export default function Search() {
   const update = (patch) => go({ ...filters, ...patch });
 
   // Typing in the keyword boxes applies after a short pause; URL changes from elsewhere refresh the boxes.
-  useEffect(() => { setQText(filters.q); setExcludeText(filters.exclude); }, [filters.q, filters.exclude]);
-  const timer = useRef(null);
-  const typed = (key, setter) => (e) => {
+  useEffect(() => {
+    setQText(filters.q);
+    setTenderIdText(filters.tenderId);
+    setExcludeText(filters.exclude);
+  }, [filters.q, filters.tenderId, filters.exclude]);
+  // One timer per box, not one shared between them: with a single timer,
+  // starting to type in a second box before the first settled cancelled the
+  // first box's pending update and silently lost what was typed there.
+  const timers = useRef({});
+  const typed = (key, setter, { minLength = 0 } = {}) => (e) => {
     setter(e.target.value);
-    clearTimeout(timer.current);
+    clearTimeout(timers.current[key]);
     const value = e.target.value;
-    timer.current = setTimeout(() => update({ [key]: value }), 450);
+    // A box with a minimum (the ID filter) only searches once there is enough
+    // to search on: a fragment that short cannot use the ID indexes, and the
+    // API rejects it. Below the minimum the filter is cleared rather than left
+    // as it was, so what is in the box always matches what was applied --
+    // deleting back to two characters widens the results instead of silently
+    // keeping the previous ID.
+    const tooShort = minLength > 0 && value.trim().length > 0 && value.trim().length < minLength;
+    timers.current[key] = setTimeout(() => update({ [key]: tooShort ? '' : value }), 450);
   };
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => () => Object.values(timers.current).forEach(clearTimeout), []);
 
   const toggleIn = (key) => (id) => update({ [key]: filters[key].includes(id) ? filters[key].filter((x) => x !== id) : [...filters[key], id] });
   const toggleScope = (scope) => {
@@ -249,6 +264,20 @@ export default function Search() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="facet-filter-group">
+            <div className="facet-group-label-row"><span>{t('search.tenderId')}</span></div>
+            <input
+              className="facet-input-box"
+              value={tenderIdText}
+              placeholder={t('search.tenderIdPlaceholder')}
+              onChange={typed('tenderId', setTenderIdText, { minLength: 3 })}
+              aria-label={t('search.tenderId')}
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <div className="exclude-hint-msg">{t('search.tenderIdHint')}</div>
           </div>
 
           <div className="facet-filter-group">

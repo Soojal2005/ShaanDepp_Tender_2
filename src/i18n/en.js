@@ -102,6 +102,8 @@ export default {
     title: 'Live Tender Feed & Discovery', subtitle: 'Search, filter and track government and public-sector tenders across India.',
     filters: 'Filters', reset: 'Reset', keywords: 'Keywords', keywordsPlaceholder: 'e.g. water meter, hospital',
     scope: 'Search in', scopeTitle: 'Title', scopeDescription: 'Description', scopeBoq: 'BOQ items',
+    tenderId: 'Tender / bid ID', tenderIdPlaceholder: 'e.g. 2026_PWD_123456_1 or TND-003421',
+    tenderIdHint: 'Matches the portal’s tender / bid ID, the NIT or reference number, or our own TND reference. Part of an ID is enough, from 3 characters.',
     exclude: 'Exclude words', excludePlaceholder: 'e.g. cctv, surveillance', excludeHint: 'Tenders containing these words are hidden.',
     status: 'Status', open: 'Open', closingSoon: 'Closing in 72 hours', closed: 'Closed', allStatus: 'All',
     department: 'Department', state: 'State / UT', city: 'City', category: 'Category', tenderType: 'Tender type',

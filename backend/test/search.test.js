@@ -339,4 +339,119 @@ describe('tender search', () => {
       assert.equal((await anon(ctx.app).get('/dashboard')).status, 401);
     });
   });
+
+  // Searching by an identifier. Three different ids reach a user: the portal's
+  // own Tender / Bid ID (what the dossier tells them to copy and paste into the
+  // source portal), the department's reference / NIT number, and our own TND
+  // reference. All three have to find the tender, or the id on the screen is
+  // useless for looking anything up.
+  //
+  // These tenders are seeded last, after the dashboard tests that assert exact
+  // catalogue counts.
+  describe('tender ID search and filter', () => {
+    let gepnicId;
+    before(async () => {
+      [gepnicId] = await seedTenders(ctx.db, [
+        tenderDto({
+          tender_id: '2026_PWD_123456_1',
+          tender_no: 'PWD/IDN/2026/4471',
+          tender_summary: 'Strengthening of approach embankment at Dewas',
+          city: 'Indore',
+          dueInDays: 26,
+        }),
+        tenderDto({
+          tender_id: 'GEM/2026/B/8153983',
+          tender_no: 'GEM/2026/B/8153983',
+          tender_summary: 'Supply of office furniture to the district collectorate',
+          city: 'Indore',
+          dueInDays: 27,
+        }),
+      ]);
+    });
+
+    const foundTitles = async (qs) => titles(await search(qs));
+
+    it("finds a tender by the portal's own tender ID", async () => {
+      assert.deepEqual(await foundTitles('tenderId=2026_PWD_123456_1'), ['Strengthening of approach embankment at Dewas']);
+    });
+
+    it('finds a tender by a GeM bid number, whatever case it is typed in', async () => {
+      const expected = ['Supply of office furniture to the district collectorate'];
+      assert.deepEqual(await foundTitles(`tenderId=${encodeURIComponent('GEM/2026/B/8153983')}`), expected);
+      assert.deepEqual(await foundTitles(`tenderId=${encodeURIComponent('gem/2026/b/8153983')}`), expected, 'case-insensitive');
+    });
+
+    it("finds a tender by the department's reference number", async () => {
+      assert.deepEqual(await foundTitles(`tenderId=${encodeURIComponent('PWD/IDN/2026/4471')}`), ['Strengthening of approach embankment at Dewas']);
+    });
+
+    it('accepts part of an id, since people paste the tail of a long NIT number', async () => {
+      assert.deepEqual(await foundTitles('tenderId=123456'), ['Strengthening of approach embankment at Dewas']);
+      assert.deepEqual(await foundTitles(`tenderId=${encodeURIComponent('IDN/2026')}`), ['Strengthening of approach embankment at Dewas']);
+    });
+
+    it('finds a tender by our own TND reference, padded or not', async () => {
+      const expected = ['Strengthening of approach embankment at Dewas'];
+      assert.deepEqual(await foundTitles(`tenderId=TND-${String(gepnicId).padStart(6, '0')}`), expected);
+      assert.deepEqual(await foundTitles(`tenderId=TND-${gepnicId}`), expected, 'padding is optional');
+      assert.deepEqual(await foundTitles(`tenderId=tnd${gepnicId}`), expected, 'case and separator are optional');
+    });
+
+    it('narrows rather than widens: the id filter ANDs with the other filters', async () => {
+      assert.equal((await search('tenderId=2026_PWD_123456_1&q=embankment')).body.total, 1);
+      assert.equal((await search('tenderId=2026_PWD_123456_1&q=furniture')).body.total, 0, 'id and keyword must both match');
+      assert.equal((await search('tenderId=2026_PWD_123456_1&valueMin=900000000')).body.total, 0);
+    });
+
+    it('also accepts an id pasted into the keyword box', async () => {
+      assert.deepEqual(await foundTitles('q=2026_PWD_123456_1'), ['Strengthening of approach embankment at Dewas']);
+      assert.deepEqual(await foundTitles(`q=${encodeURIComponent('PWD/IDN/2026/4471')}`), ['Strengthening of approach embankment at Dewas']);
+    });
+
+    it('refuses a value under three characters instead of scanning the catalogue', async () => {
+      // A fragment that short cannot use the trigram indexes, so it would be a
+      // sequential scan over every tender -- triggered by a single keystroke.
+      // The limit is enforced rather than quietly ignored, so a caller is told.
+      for (const value of ['2', '20']) {
+        const res = await search(`tenderId=${value}`);
+        assert.equal(res.status, 400, `tenderId=${value} should be rejected`);
+      }
+      assert.equal((await search('tenderId=123')).status, 200, 'three characters is enough');
+    });
+
+    it('returns nothing, rather than everything, for an id that matches no tender', async () => {
+      assert.equal((await search('tenderId=2026_NOSUCH_999999_9')).body.total, 0);
+    });
+
+    it('treats LIKE wildcards in the id as literal characters', async () => {
+      // Unescaped, "%" is "anything", so "%%%" would return the whole
+      // catalogue and "2026_PWD%" would match the GePNIC id below.
+      assert.equal((await search(`tenderId=${encodeURIComponent('%%%')}`)).body.total, 0);
+      assert.equal((await search(`tenderId=${encodeURIComponent('2026_PWD%')}`)).body.total, 0);
+      // Unescaped, "_" is "any one character", so "2026_PWD" would also match
+      // "2026-PWD" or "2026xPWD". Taken literally it matches only the
+      // GePNIC-style id that really contains those underscores.
+      assert.deepEqual(titles(await search('tenderId=2026_PWD')), ['Strengthening of approach embankment at Dewas']);
+      assert.equal((await search('tenderId=2026-PWD')).body.total, 0, 'the underscore is not a wildcard');
+    });
+
+    it('survives hostile input in the id filter', async () => {
+      for (const v of [`'; DROP TABLE tenders; --`, '\\', 'x'.repeat(130), '😀', '../../etc/passwd']) {
+        const res = await search(`tenderId=${encodeURIComponent(v)}`);
+        assert.ok(res.status === 200 || res.status === 400, `tenderId=${v.slice(0, 15)} gave ${res.status}`);
+      }
+      assert.ok((await ctx.db.withContext(SYSTEM, (q) => q.one('SELECT count(*)::int AS n FROM tenders'))).n >= 14);
+    });
+
+    it('carries the id filter into the Excel export', async () => {
+      const res = await user.get('/tenders/export.xlsx?tenderId=2026_PWD_123456_1').buffer().parse(binary);
+      assert.equal(res.status, 200);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(res.body);
+      const sheet = wb.worksheets[0];
+      const rows = [];
+      sheet.eachRow((row, n) => { if (n > 1) rows.push(row); });
+      assert.equal(rows.length, 1, 'export holds exactly the one matching tender');
+    });
+  });
 });

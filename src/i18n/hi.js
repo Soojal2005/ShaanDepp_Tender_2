@@ -103,6 +103,8 @@ export default {
     title: 'लाइव टेंडर फ़ीड और खोज', subtitle: 'पूरे भारत के सरकारी और सार्वजनिक क्षेत्र के टेंडर खोजें, छानें और ट्रैक करें।',
     filters: 'फ़िल्टर', reset: 'रीसेट', keywords: 'कीवर्ड', keywordsPlaceholder: 'जैसे water meter, hospital',
     scope: 'यहाँ खोजें', scopeTitle: 'शीर्षक', scopeDescription: 'विवरण', scopeBoq: 'BOQ आइटम',
+    tenderId: 'टेंडर / बिड आईडी', tenderIdPlaceholder: 'जैसे 2026_PWD_123456_1 या TND-003421',
+    tenderIdHint: 'पोर्टल की टेंडर / बिड आईडी, NIT या संदर्भ क्रमांक, या हमारा TND संदर्भ — तीनों से मिलान होता है। आईडी का कुछ हिस्सा भी काफ़ी है — कम से कम 3 अक्षर।',
     exclude: 'ये शब्द हटाएं', excludePlaceholder: 'जैसे cctv, surveillance', excludeHint: 'इन शब्दों वाले टेंडर छिपा दिए जाते हैं।',
     status: 'स्थिति', open: 'खुले', closingSoon: '72 घंटे में बंद', closed: 'बंद', allStatus: 'सभी',
     department: 'विभाग', state: 'राज्य / केंद्रशासित प्रदेश', city: 'शहर', category: 'श्रेणी', tenderType: 'टेंडर का प्रकार',

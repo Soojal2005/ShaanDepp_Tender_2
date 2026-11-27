@@ -6,10 +6,10 @@
  */
 const ID_LISTS = ['departmentIds', 'stateIds', 'cityIds', 'categoryIds'];
 const TEXT_LISTS = ['scope', 'tenderTypes'];
-const TEXT = ['q', 'exclude', 'valueMin', 'valueMax', 'publishFrom', 'publishTo', 'deadlineFrom', 'deadlineTo', 'status', 'alerts', 'sort'];
+const TEXT = ['q', 'tenderId', 'exclude', 'valueMin', 'valueMax', 'publishFrom', 'publishTo', 'deadlineFrom', 'deadlineTo', 'status', 'alerts', 'sort'];
 
 export const EMPTY_FILTERS = Object.freeze({
-  q: '', scope: [], exclude: '', departmentIds: [], stateIds: [], cityIds: [], categoryIds: [], tenderTypes: [],
+  q: '', tenderId: '', scope: [], exclude: '', departmentIds: [], stateIds: [], cityIds: [], categoryIds: [], tenderTypes: [],
   valueMin: '', valueMax: '', publishFrom: '', publishTo: '', deadlineFrom: '', deadlineTo: '', status: 'open', alerts: 'any', sort: '',
 });
 
@@ -54,6 +54,7 @@ export function toQuery(filters, extra = {}) {
 export function activeFilterCount(f) {
   let n = 0;
   if (f.q) n++;
+  if (f.tenderId) n++;
   if (f.exclude) n++;
   if (f.scope.length) n++;
   for (const key of [...ID_LISTS, 'tenderTypes']) n += f[key].length ? 1 : 0;
