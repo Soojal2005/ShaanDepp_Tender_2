@@ -188,6 +188,78 @@ function Suggestions({ onChanged }) {
   );
 }
 
+/**
+ * Field coverage per source. This is the honesty check: a blank field on a
+ * dossier is either a figure the portal never published or one we failed to
+ * capture, and from the outside those look identical. Showing the fill rate per
+ * provider makes the difference auditable, and a capture regression shows up
+ * here as a column that drops.
+ */
+const COVERAGE_COLS = [
+  ['Value', 'estimated_value'], ['EMD', 'emd_amount'], ['Fee', 'tender_fee'], ['Category', 'category'],
+  ['Portal link', 'source_url'], ['Eligibility', 'eligibility'], ['Payment', 'payment_terms'],
+  ['Delivery', 'delivery_terms'], ['Penalty', 'penalty_terms'], ['Documents', 'documents'],
+];
+
+function Coverage() {
+  const cov = useAsync(() => api.get('/admin/ingestion/coverage'), []);
+  if (cov.loading && !cov.data) return <Card title="Field coverage by source"><Loading /></Card>;
+  if (cov.error && !cov.data) return <Card title="Field coverage by source"><ErrorNote error={cov.error} onRetry={cov.reload} /></Card>;
+  const { byProvider, enrichment, openTenders, notes } = cov.data;
+  if (!byProvider.length) return null;
+
+  return (
+    <Card title="Field coverage by source" flush
+      actions={<Button size="sm" variant="outline" onClick={cov.reload}><RefreshCw size={13} />Refresh</Button>}>
+      <p className="cell-sub" style={{ padding: '0 16px' }}>
+        Share of the {openTenders.toLocaleString('en-IN')} open tenders that carry each field. A low number is not
+        automatically a fault — many departments genuinely publish no value or EMD. What it does show is where a blank
+        is ours to fix rather than theirs to disclose.
+      </p>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Source</th><th className="num">Open</th>
+              {COVERAGE_COLS.map(([label]) => <th key={label} className="num">{label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {byProvider.map((row) => (
+              <tr key={row.provider_id}>
+                <td>{row.provider_id}</td>
+                <td className="num tabular-nums">{row.open_tenders.toLocaleString('en-IN')}</td>
+                {COVERAGE_COLS.map(([label, key]) => {
+                  const share = row.open_tenders ? Math.round((row[key] / row.open_tenders) * 100) : 0;
+                  return (
+                    <td key={label} className="num tabular-nums" title={`${row[key]} of ${row.open_tenders}`}>
+                      <span className={share === 0 ? 'not-disclosed-fallback' : undefined}>{share}%</span>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ padding: '12px 16px 0' }}>
+        {enrichment.length > 0 && (
+          <div className="chip-row" style={{ marginBottom: 8 }}>
+            {enrichment.map((e) => (
+              <Badge key={e.status} tone={e.status === 'filled' ? 'green' : e.status === 'review' ? 'amber' : 'blue'}>
+                document read — {e.status}: {e.tenders}
+              </Badge>
+            ))}
+          </div>
+        )}
+        <ul className="cell-sub" style={{ margin: 0, paddingLeft: 18 }}>
+          {Object.entries(notes).map(([key, text]) => <li key={key}>{text}</li>)}
+        </ul>
+      </div>
+    </Card>
+  );
+}
+
 export default function Ingestion() {
   const toast = useToast();
   const status = useAsync(() => api.get('/admin/ingestion/status'), []);
@@ -272,6 +344,8 @@ export default function Ingestion() {
           <div className="chip-row">{bySource.map((s) => <Badge key={s.provider_id} tone="blue">{s.provider_id}: {s.tenders} (latest {formatDateTime(s.latest)})</Badge>)}</div>
         </Card>
       )}
+
+      <Coverage />
 
       {backfill && <BackfillModal onClose={() => setBackfill(false)} onStarted={(m) => { setBackfill(false); toast.success(m); setTimeout(status.reload, 1500); }} />}
     </>

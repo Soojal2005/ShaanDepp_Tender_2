@@ -15,7 +15,7 @@ describe('emailed links use a host that resolves', () => {
 
   it('leaves every other address alone', () => {
     assert.equal(canonicalBaseUrl('https://www.procure-brain.in'), 'https://www.procure-brain.in');
-    assert.equal(canonicalBaseUrl('https://shaandepp.synquic.tech'), 'https://shaandepp.synquic.tech');
+    assert.equal(canonicalBaseUrl('https://staging.example.com'), 'https://staging.example.com');
     assert.equal(canonicalBaseUrl('http://localhost:5173'), 'http://localhost:5173');
     assert.equal(canonicalBaseUrl('https://procure-brain.in.example.com'), 'https://procure-brain.in.example.com');
   });

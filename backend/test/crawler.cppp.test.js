@@ -425,3 +425,107 @@ describe('crawl-gepnic job across portals', () => {
     assert.deepEqual(detail.results.map((r) => r.portal), ['mp']);
   });
 });
+
+// --- The real GePNIC detail-page layout ------------------------------------
+// A faithful trim of a live GePNIC "Tender Details" page (eprocure.gov.in,
+// verified 27 November 2026). Two things here matter and both are real:
+//
+//  1. The fee/EMD block is ALSO rendered as a section row whose label cell is
+//     the whole block flattened into one string, paired with an unrelated value
+//     cell. That blob contains the text "Tender Fee in ₹" and appears BEFORE the
+//     real row, so a substring label lookup matched the blob and fed the money
+//     parser prose — which is why `tender_fee` was NULL on effectively every
+//     crawled tender in production.
+//  2. The page publishes pre-qualification, tenderer class, period of work, bid
+//     validity, payment mode and the fee/EMD payable rows. Those are public even
+//     though the NIT/BOQ files behind them need a bidder login and a DSC.
+const REAL_DETAIL_HTML = `
+<html><body>
+<table>
+  <tr><td>Organisation Chain</td><td>Employees State Insurance Corporation||R.O. Gujarat</td></tr>
+  <tr><td>Tender Reference Number</td><td>376ESICHAddWorkSRPMD2026</td></tr>
+  <tr><td>Tender ID</td><td>2026_ESIC_933439_1</td></tr>
+  <tr><td>Tender Type</td><td>Open Tender</td></tr>
+  <tr><td>Form Of Contract</td><td>Percentage</td></tr>
+  <tr><td>Tender Category</td><td>Works</td></tr>
+  <tr><td>Payment Mode</td><td>Online</td></tr>
+  <tr><td>Tender Fee Details, [Total Fee in &#8377; * - 0.00] Tender Fee in &#8377; 0.00 Fee Payable To Nil Fee Payable At Nil Tender Fee Exemption Allowed No</td><td>EMD Fee Details EMD Amount in &#8377; 0.00 EMD Exemption Allowed No EMD Fee Type fixed</td></tr>
+  <tr><td>Tender Fee in &#8377;</td><td>2,500.00</td></tr>
+  <tr><td>Fee Payable To</td><td>Accounts Officer, ESIC Surat</td></tr>
+  <tr><td>Fee Payable At</td><td>Surat</td></tr>
+  <tr><td>Tender Fee Exemption Allowed</td><td>No</td></tr>
+  <tr><td>EMD Amount in &#8377;</td><td>2,14,000.00</td></tr>
+  <tr><td>EMD Exemption Allowed</td><td>No</td></tr>
+  <tr><td>EMD Fee Type</td><td>fixed</td></tr>
+  <tr><td>EMD Percentage</td><td>NA</td></tr>
+  <tr><td>EMD Payable To</td><td>ESIC Ahmedabad</td></tr>
+  <tr><td>EMD Payable At</td><td>Ahmedabad</td></tr>
+  <tr><td>Work Description</td><td>Special Repair works of VRV/VRF system including associated electrical works.</td></tr>
+  <tr><td>NDA/Pre Qualification</td><td>Class I Electrical Contractor with 3 similar works in 5 years</td></tr>
+  <tr><td>Independent External Monitor/Remarks</td><td>As mentioned in NIT</td></tr>
+  <tr><td>Tender Value in &#8377;</td><td>10,70,82,388</td><td>Product Category</td><td>Electrical Works</td></tr>
+  <tr><td>Contract Type</td><td>Tender</td><td>Bid Validity(Days)</td><td>90</td></tr>
+  <tr><td>Period Of Work(Days)</td><td>240</td><td>Location</td><td>ESIC Medical College Surat</td></tr>
+  <tr><td>Pincode</td><td>395001</td><td>Bid Opening Place</td><td>ESIC RO Ahmedabad</td></tr>
+  <tr><td>Tenderer Class</td><td>Class I</td></tr>
+  <tr><td>Published Date</td><td>06-Nov-2026 04:00 PM</td></tr>
+  <tr><td>Bid Opening Date</td><td>28-Nov-2026 02:30 PM</td></tr>
+  <tr><td>Bid Submission End Date</td><td>27-Nov-2026 02:00 PM</td></tr>
+</table>
+</body></html>`;
+
+describe('GePNIC detail page: fee shadowing and public terms', () => {
+  it('reads the real Tender Fee row instead of the section blob that shadows it', () => {
+    const d = parseDetailPage(REAL_DETAIL_HTML);
+    assert.equal(d.tenderFee, '2,500.00', 'the blob label must not win the lookup');
+    assert.equal(d.emdAmount, '2,14,000.00');
+    assert.equal(d.tenderValue, '10,70,82,388');
+  });
+
+  it('prefers an exact label over a longer one that merely contains it', () => {
+    // "tender fee" is also a prefix of "tender fee exemption allowed" ("No").
+    const d = parseDetailPage(REAL_DETAIL_HTML);
+    assert.notEqual(d.tenderFee, 'No');
+  });
+
+  it('captures the qualification and contract rows the page publishes', () => {
+    const d = parseDetailPage(REAL_DETAIL_HTML);
+    assert.equal(d.preQualification, 'Class I Electrical Contractor with 3 similar works in 5 years');
+    assert.equal(d.tendererClass, 'Class I');
+    assert.equal(d.periodOfWork, '240');
+    assert.equal(d.bidValidity, '90');
+    assert.equal(d.paymentMode, 'Online');
+    assert.equal(d.feePayableTo, 'Accounts Officer, ESIC Surat');
+    assert.equal(d.emdPayableTo, 'ESIC Ahmedabad');
+    assert.equal(d.bidOpeningPlace, 'ESIC RO Ahmedabad');
+  });
+
+  it('composes them into the eligibility / payment / delivery columns', () => {
+    const row = applyTenderDetail({ tenderId: '2026_ESIC_933439_1', title: 'Repair works', closingDate: '27-Nov-2026 02:00 PM' },
+      REAL_DETAIL_HTML, { sourceUrl: 'https://eprocure.gov.in/eprocure/app?page=FrontEndListTendersbyDate&service=page' });
+    const { record } = normalizeCpppTender(row);
+    assert.equal(Number(record.tenderFee), 2500);
+    assert.match(record.eligibilitySummary, /Pre-qualification: Class I Electrical Contractor/);
+    assert.match(record.eligibilitySummary, /Tenderer class: Class I/);
+    assert.match(record.paymentTerms, /Payment mode: Online/);
+    assert.match(record.paymentTerms, /EMD payable to: ESIC Ahmedabad/);
+    assert.match(record.deliveryTerms, /Period of work \(days\): 240/);
+    assert.match(record.deliveryTerms, /Bid validity \(days\): 90/);
+    // GePNIC publishes no penalty row outside the tender document, so this
+    // column must stay NULL rather than claim the department withheld it.
+    assert.equal(record.penaltyTerms, null);
+  });
+
+  it('drops placeholder values like NA/Nil instead of showing them as terms', () => {
+    const row = applyTenderDetail({ tenderId: 'X1', title: 'T', closingDate: '27-Nov-2026 02:00 PM' }, REAL_DETAIL_HTML);
+    const { record } = normalizeCpppTender(row);
+    assert.doesNotMatch(record.paymentTerms, /EMD percentage/, 'EMD Percentage was "NA"');
+  });
+
+  it('leaves the terms NULL for a listing-only row, so a later crawl cannot wipe them', () => {
+    const { record } = normalizeCpppTender({ tenderId: 'L1', title: 'Listing only', closingDate: '27-Nov-2026 02:00 PM' });
+    assert.equal(record.eligibilitySummary, null);
+    assert.equal(record.paymentTerms, null);
+    assert.equal(record.deliveryTerms, null);
+  });
+});

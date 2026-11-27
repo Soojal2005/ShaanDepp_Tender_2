@@ -1,6 +1,7 @@
 /**
- * Back-fill the money fields a listing omits (estimated value, EMD, tender fee)
- * by reading the tender's NIT PDF. For each candidate tender: pick the most
+ * Back-fill the fields a listing omits -- the money (estimated value, EMD,
+ * tender fee) and the qualification / contract terms -- by reading the tender's
+ * NIT or bid PDF. For each candidate tender: pick the most
  * notice-like document, download it into memory, pull the text layer, run the
  * deterministic field patterns, sanity-check the numbers, fill only the columns
  * that are still NULL, and record the outcome in `tender_enrichment`. The PDF is
@@ -14,6 +15,7 @@ import { log } from '../../log.js';
 import { downloadPdf } from './fetch.js';
 import { extractPdfText } from './pdfText.js';
 import { extractTenderFields } from './fields.js';
+import { extractTenderTerms } from './terms.js';
 import { assessFields } from './sanity.js';
 
 const SYSTEM = { scope: 'system' };
@@ -21,7 +23,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Bump this when the parser/patterns change so already-processed tenders are
 // reconsidered on the next run.
-export const EXTRACTOR_VERSION = 1;
+// v2: also reads the qualification / contract terms (see ./terms.js), so every
+// tender processed by v1 is worth a second pass.
+export const EXTRACTOR_VERSION = 2;
 
 /** Choose the document most likely to be the tender notice (NIT). */
 export function pickDocument(docs) {
@@ -40,13 +44,16 @@ export function pickDocument(docs) {
 
 const CANDIDATES_SQL = `
   SELECT t.id, t.estimated_value, t.emd_amount, t.tender_fee,
+         t.eligibility_summary, t.payment_terms, t.delivery_terms, t.penalty_terms,
          e.extractor_version AS e_version, e.status AS e_status,
          e.doc_checksum AS e_checksum, e.attempts AS e_attempts
     FROM tenders t
     LEFT JOIN tender_enrichment e ON e.tender_id = t.id
    WHERE t.has_documents = true
      AND t.status = 'Open'
-     AND (t.estimated_value IS NULL OR t.emd_amount IS NULL OR t.tender_fee IS NULL)
+     AND (t.estimated_value IS NULL OR t.emd_amount IS NULL OR t.tender_fee IS NULL
+          OR t.eligibility_summary IS NULL OR t.payment_terms IS NULL
+          OR t.delivery_terms IS NULL OR t.penalty_terms IS NULL)
      AND ($1::text IS NULL OR t.provider_id = $1)
      AND (e.tender_id IS NULL
           OR e.extractor_version < $2
@@ -56,7 +63,7 @@ const CANDIDATES_SQL = `
 
 /**
  * @param db database from createDatabase()
- * @param opts { providerId, maxDocs, requestDelayMs, extractorVersion, fetchPdf, extractText, extractFields, assess, fetchOpts }
+ * @param opts { providerId, maxDocs, requestDelayMs, extractorVersion, fetchPdf, extractText, extractFields, extractTerms, assess, fetchOpts }
  */
 export async function runEnrichment(db, opts = {}) {
   const cfg = config.enrichment;
@@ -68,6 +75,7 @@ export async function runEnrichment(db, opts = {}) {
     fetchPdf = downloadPdf,
     extractText = extractPdfText,
     extractFields = extractTenderFields,
+    extractTerms = extractTenderTerms,
     assess = assessFields,
     fetchOpts = { maxBytes: cfg.maxBytes, timeoutMs: cfg.timeoutMs, userAgent: cfg.userAgent },
   } = opts;
@@ -97,18 +105,25 @@ export async function runEnrichment(db, opts = {}) {
       }
 
       const extracted = extractFields(text);
-      if (extracted.matched === 0) {
-        await record(db, t.id, { status: 'no_fields', docUrl: doc.url, checksum: dl.checksum, extractorVersion, extracted });
+      const terms = extractTerms(text);
+      if (extracted.matched === 0 && terms.matched === 0) {
+        await record(db, t.id, { status: 'no_fields', docUrl: doc.url, checksum: dl.checksum, extractorVersion, extracted: { ...extracted, terms } });
         totals.noFields++;
         continue;
       }
 
       const { decisions, issues } = assess(extracted, { knownEstimatedValue: t.estimated_value });
       // Only fill a column that is currently NULL and whose extracted value passed.
+      // The money fields go through the sanity checks; the term fields are plain
+      // label reads with no number to misjudge, so they only need the NULL guard.
       const fill = {
         estimatedValue: t.estimated_value == null && decisions.estimatedValue === 'fill' ? extracted.estimatedValue.rupees : null,
         emdAmount: t.emd_amount == null && decisions.emdAmount === 'fill' ? extracted.emdAmount.rupees : null,
         tenderFee: t.tender_fee == null && decisions.tenderFee === 'fill' ? extracted.tenderFee.rupees : null,
+        eligibilitySummary: t.eligibility_summary == null ? terms.eligibility : null,
+        paymentTerms: t.payment_terms == null ? terms.payment : null,
+        deliveryTerms: t.delivery_terms == null ? terms.delivery : null,
+        penaltyTerms: t.penalty_terms == null ? terms.penalty : null,
       };
       const fieldsFilled = Object.entries(fill).filter(([, v]) => v != null).map(([k]) => k);
       const status = issues.length ? 'review' : (fieldsFilled.length ? 'filled' : 'no_fields');
@@ -120,12 +135,17 @@ export async function runEnrichment(db, opts = {}) {
                estimated_value = COALESCE(estimated_value, $2),
                emd_amount = COALESCE(emd_amount, $3),
                emd_status = CASE WHEN emd_amount IS NULL AND $3 IS NOT NULL THEN 'present' ELSE emd_status END,
-               tender_fee = COALESCE(tender_fee, $4)
+               tender_fee = COALESCE(tender_fee, $4),
+               eligibility_summary = COALESCE(eligibility_summary, $5),
+               payment_terms = COALESCE(payment_terms, $6),
+               delivery_terms = COALESCE(delivery_terms, $7),
+               penalty_terms = COALESCE(penalty_terms, $8)
              WHERE id = $1`,
-            [t.id, fill.estimatedValue, fill.emdAmount, fill.tenderFee]
+            [t.id, fill.estimatedValue, fill.emdAmount, fill.tenderFee,
+              fill.eligibilitySummary, fill.paymentTerms, fill.deliveryTerms, fill.penaltyTerms]
           );
         }
-        await recordTx(q, t.id, { status, docUrl: doc.url, checksum: dl.checksum, extractorVersion, fieldsFilled, extracted: { ...extracted, decisions, issues } });
+        await recordTx(q, t.id, { status, docUrl: doc.url, checksum: dl.checksum, extractorVersion, fieldsFilled, extracted: { ...extracted, terms, decisions, issues } });
       });
       if (status === 'review') totals.review++;
       else if (status === 'filled') totals.filled++;

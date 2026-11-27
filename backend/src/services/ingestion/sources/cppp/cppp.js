@@ -143,6 +143,27 @@ const DETAIL_LABELS = {
   location: ['location'],
   pincode: ['pincode', 'pin code'],
   state: ['state name', 'state'],
+
+  // Qualification and contract fields the public detail page also publishes.
+  // Verified against a live GePNIC detail page on 27 November 2026. The bid
+  // documents themselves stay login+DSC gated, but these rows do not — so they
+  // are the honest answer to "eligibility / payment / delivery" for the GePNIC
+  // network, instead of a blanket "Not Disclosed by Department".
+  preQualification: ['nda/pre qualification', 'pre qualification'],
+  tendererClass: ['tenderer class'],
+  periodOfWork: ['period of work'],
+  bidValidity: ['bid validity'],
+  paymentMode: ['payment mode'],
+  feePayableTo: ['fee payable to'],
+  feePayableAt: ['fee payable at'],
+  feeExemption: ['tender fee exemption allowed'],
+  emdExemption: ['emd exemption allowed'],
+  emdFeeType: ['emd fee type'],
+  emdPercentage: ['emd percentage'],
+  emdPayableTo: ['emd payable to'],
+  emdPayableAt: ['emd payable at'],
+  bidOpeningPlace: ['bid opening place'],
+  contractType: ['contract type'],
 };
 
 /**
@@ -154,19 +175,37 @@ export function parseDetailPage(html, baseUrl = 'https://eprocure.gov.in') {
   const $ = cheerio.load(html);
 
   // Collect every label/value pair from two- or four-column rows.
+  //
+  // A GePNIC detail page also contains *section* rows whose single cell holds a
+  // whole block flattened into text — e.g. the label cell
+  // "Tender Fee Details, [Total Fee in ₹ * - 0.00] Tender Fee in ₹ 0.00 Fee
+  // Payable To Nil ..." paired with an unrelated "EMD Fee Details ..." cell.
+  // Those blobs contain the substring of a real label ("tender fee in") and
+  // appear *before* the real row, so a substring lookup used to match the blob
+  // and hand the money parser prose instead of a figure. That is why
+  // `tender_fee` was NULL on effectively every crawled tender. A real GePNIC
+  // label is short, so anything longer than this is a section blob, not a field.
+  const MAX_LABEL = 70;
   const values = new Map();
   $('tr').each((_, tr) => {
     const cells = $(tr).children('td');
     for (let i = 0; i + 1 < cells.length; i += 2) {
       const label = norm(cells.eq(i).text());
       const value = cleanText(cells.eq(i + 1).text());
-      if (label && value && !values.has(label)) values.set(label, value);
+      if (label && label.length <= MAX_LABEL && value && !values.has(label)) values.set(label, value);
     }
   });
 
+  // Prefer the closest match: an exact label, then one that starts with the
+  // wanted text, and only then any label containing it. Without the ordering a
+  // broad name like "tender fee" could still pick up "tender fee exemption
+  // allowed" ("No") ahead of "tender fee in ₹" ("0.00").
   const read = (names) => {
     for (const name of names) {
-      const key = [...values.keys()].find((k) => k.includes(name));
+      const keys = [...values.keys()];
+      const key = keys.find((k) => k === name)
+        ?? keys.find((k) => k.startsWith(name))
+        ?? keys.find((k) => k.includes(name));
       if (key) return values.get(key);
     }
     return null;

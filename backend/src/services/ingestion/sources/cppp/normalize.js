@@ -87,36 +87,86 @@ export function normalizeCpppTender(dto) {
   return {
     problems,
     record: {
-      sourceId,
-      sourceUrl: /^https?:\/\//i.test(dto.detailUrl ?? '') ? dto.detailUrl : null,
-      tenderNo: cleanText(dto.refNo ?? dto.tenderId),
-      title,
-      description: cleanText(dto.workDescription ?? dto.title),
-      department: departmentFrom(dto.organisationChain),
-      category: cleanText(dto.category),
-      state: cleanText(dto.state),
-      city: city ? titleCase(city) : null,
-      orgType: null,
-      tenderType: cleanText(dto.tenderType),
-      estimatedValue: toMoney(dto.tenderValue),
-      emdAmount: emd,
-      emdStatus: emd ? 'present' : 'not_published',
-      tenderFee: toFee(dto.tenderFee),
-      publishDate: toCpppDate(dto.publishedDate),
-      prebidDate: toCpppDate(dto.prebidDate),
-      submissionDeadline: deadline,
-      openingDate: toCpppDate(dto.openingDate),
-      status: statusFrom(null, deadline),
-      hasBoq: false,
-      hasDocuments: documents.length > 0,
-      eligibilitySummary: null,
-      paymentTerms: null,
-      deliveryTerms: null,
-      penaltyTerms: null,
-      boqItems: [],
-      boqText: null,
-      documents,
+      ...baseRecord(dto, { sourceId, title, deadline, emd, documents, city }),
+      ...termsFrom(dto),
       checksum: checksumOf(dto),
     },
+  };
+}
+
+/**
+ * Compose the three term columns GePNIC's public detail page can actually
+ * answer, as short "Label: value" lines (the dossier renders them pre-wrapped).
+ *
+ * Only the detail page is public on the GePNIC network — the NIT/BOQ files
+ * themselves need a registered-bidder login and a DSC — so these rows are the
+ * honest limit of what we can state. A column no row answered stays NULL so the
+ * dossier can say where the detail really lives instead of implying the
+ * department withheld it. `penaltyTerms` is always NULL here: GePNIC publishes
+ * no penalty or liquidated-damages row outside the tender document.
+ */
+function termsFrom(dto) {
+  const lines = (pairs) => {
+    const kept = pairs
+      .map(([label, raw]) => [label, cleanText(raw)])
+      .filter(([, v]) => v && !/^(?:na|n\/a|nil|none|not applicable)$/i.test(v));
+    return kept.length ? kept.map(([label, v]) => `${label}: ${v}`).join('\n') : null;
+  };
+
+  return {
+    eligibilitySummary: lines([
+      ['Pre-qualification', dto.preQualification],
+      ['Tenderer class', dto.tendererClass],
+    ]),
+    paymentTerms: lines([
+      ['Payment mode', dto.paymentMode],
+      ['Tender fee payable to', dto.feePayableTo],
+      ['Tender fee payable at', dto.feePayableAt],
+      ['Tender fee exemption allowed', dto.feeExemption],
+      ['EMD type', dto.emdFeeType],
+      ['EMD percentage', dto.emdPercentage],
+      ['EMD payable to', dto.emdPayableTo],
+      ['EMD payable at', dto.emdPayableAt],
+      ['EMD exemption allowed', dto.emdExemption],
+    ]),
+    deliveryTerms: lines([
+      ['Period of work (days)', dto.periodOfWork],
+      ['Bid validity (days)', dto.bidValidity],
+      ['Form of contract', dto.formOfContract],
+      ['Contract type', dto.contractType],
+      ['Bid opening place', dto.bidOpeningPlace],
+    ]),
+    penaltyTerms: null,
+  };
+}
+
+/** The listing/detail fields that are not terms. */
+function baseRecord(dto, { sourceId, title, deadline, emd, documents, city }) {
+  return {
+    sourceId,
+    sourceUrl: /^https?:\/\//i.test(dto.detailUrl ?? '') ? dto.detailUrl : null,
+    tenderNo: cleanText(dto.refNo ?? dto.tenderId),
+    title,
+    description: cleanText(dto.workDescription ?? dto.title),
+    department: departmentFrom(dto.organisationChain),
+    category: cleanText(dto.category),
+    state: cleanText(dto.state),
+    city: city ? titleCase(city) : null,
+    orgType: null,
+    tenderType: cleanText(dto.tenderType),
+    estimatedValue: toMoney(dto.tenderValue),
+    emdAmount: emd,
+    emdStatus: emd ? 'present' : 'not_published',
+    tenderFee: toFee(dto.tenderFee),
+    publishDate: toCpppDate(dto.publishedDate),
+    prebidDate: toCpppDate(dto.prebidDate),
+    submissionDeadline: deadline,
+    openingDate: toCpppDate(dto.openingDate),
+    status: statusFrom(null, deadline),
+    hasBoq: false,
+    hasDocuments: documents.length > 0,
+    boqItems: [],
+    boqText: null,
+    documents,
   };
 }

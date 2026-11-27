@@ -70,6 +70,57 @@ export function adminIngestionRoutes({ makeClient = createTenderbookClient } = {
     })
   );
 
+  /**
+   * Field coverage per source, for open tenders.
+   *
+   * This exists to keep us honest. A blank field on a dossier is either a figure
+   * the portal never published or a field we failed to capture, and from the
+   * outside those look identical. This endpoint shows, per provider, how many
+   * open tenders carry each field — so "the department did not disclose it" can
+   * be checked rather than assumed, and a capture regression shows up as a
+   * column that suddenly drops instead of being silently relabelled.
+   */
+  r.get(
+    '/coverage',
+    asyncHandler(async (req, res) => {
+      const data = await withSystemDb(req, async (q) => ({
+        byProvider: await q.many(
+          `SELECT provider_id,
+                  count(*)::int AS open_tenders,
+                  count(estimated_value)::int AS estimated_value,
+                  count(emd_amount)::int AS emd_amount,
+                  count(tender_fee)::int AS tender_fee,
+                  count(category)::int AS category,
+                  count(nullif(source_url, ''))::int AS source_url,
+                  count(eligibility_summary)::int AS eligibility,
+                  count(payment_terms)::int AS payment_terms,
+                  count(delivery_terms)::int AS delivery_terms,
+                  count(penalty_terms)::int AS penalty_terms,
+                  count(*) FILTER (WHERE has_documents)::int AS documents
+             FROM tenders
+            WHERE status = 'Open'
+            GROUP BY provider_id
+            ORDER BY count(*) DESC`),
+        enrichment: await q.many(
+          `SELECT status, count(*)::int AS tenders, max(processed_at) AS latest
+             FROM tender_enrichment GROUP BY status ORDER BY count(*) DESC`),
+      }));
+      const total = data.byProvider.reduce((sum, row) => sum + row.open_tenders, 0);
+      res.json({
+        // What a blank in each column actually means, so the page can say it.
+        notes: {
+          eligibility: 'Captured from a public detail page (GePNIC) or a public bid document (GeM). Blank means the detail is only inside a document we may not read.',
+          penalty_terms: 'GePNIC publishes no penalty row outside the tender document; on GeM this carries the ePBG performance guarantee.',
+          tender_fee: 'A zero fee is a real answer and is shown as such, not as "not disclosed".',
+        },
+        openTenders: total,
+        byProvider: data.byProvider,
+        enrichment: data.enrichment,
+        enrichmentEnabled: config.enrichment.enabled,
+      });
+    })
+  );
+
   const runBody = z.object({
     kind: z.enum(['tenders', 'results']),
     // Passed to the vendor as-is. Use the filter fields in the vendor's API documentation.

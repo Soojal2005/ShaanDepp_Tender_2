@@ -140,9 +140,18 @@ const schema = z.object({
   // 4,500 / GEM_MAX_PAGES runs (~15 runs = ~7.5 hours at the defaults).
   GEM_MAX_PAGES: z.coerce.number().int().min(1).max(1500).default(300),
   GEM_REQUEST_DELAY_MS: z.coerce.number().int().min(250).default(1000),
-  // After each sweep, read EMD and the estimated bid value from up to this many
-  // GeM bid PDFs (public; the listing omits money). 0 = leave it to enrich-tenders.
-  GEM_ENRICH_MAX_DOCS: z.coerce.number().int().min(0).max(1000).default(100),
+  // After each sweep, read the money fields and the qualification / contract
+  // terms from up to this many GeM bid PDFs (public; the listing omits both).
+  // 0 = leave it to enrich-tenders.
+  //
+  // Sizing: GeM carries ~43k live bids and the listing publishes no money at
+  // all, so this cap is what decides how fast that backlog clears. One document
+  // costs roughly 3-4s (download + pdfjs over ~15 pages) at the 1s politeness
+  // delay, so 250 docs is ~15 min of a 30-min run — the job stays inside its
+  // own window, and croner's overlap guard skips rather than piles up if a run
+  // is slow. That is ~12k documents a day; a full pass over GeM takes a few
+  // days. Raise it once a cycle has been watched on real hardware.
+  GEM_ENRICH_MAX_DOCS: z.coerce.number().int().min(0).max(1000).default(250),
 
   // On-demand GePNIC document download. A warm, anonymous Playwright context per
   // portal is kept alive and lends pooled pages to re-walk the live listing and
