@@ -132,7 +132,7 @@ the live portal, not inferred. Counts are **open** tenders.
 | GePNIC not yet detailed | 5,344 | — | — | No money at all because the detail page was never opened. Throughput-bound on `CRAWLER_MAX_DETAILS`, **not** on the listing walk (which already runs to `CRAWLER_MAX_PAGES`=100). 77% sit on two portals: Uttar Pradesh 2,621, Kerala 1,501. Cap raised 60 → 120. |
 | **CPWD** | 648 | 627 (97%) | 601 | Working; the listing itself publishes both. |
 | **POWERGRID** | 160 | 0 → fixed | 0 → fixed | Its per-tender detail page (`view-published-tender-details.aspx?tid=`) **is public** and publishes Tender Value, Tender EMD, Tender Fee, Pre Qualification Criteria, product category, tender type, form of contract and the pre-bid/opening dates. We were building that URL and never opening it. Detail capture now implemented and verified live: EMD on 3 of 4 sampled tenders, fee on 4 of 4. Note the portal prints `Tender Value 0` when undisclosed, which correctly stays NULL. |
-| Gujarat (nProcure) | 3,749 live | 91% | **0** | **The adapter was broken in production** — last successful run 24 Nov, 64 failed runs in three days, so the data was going stale unnoticed. Cause: the portal now reloads its own homepage every ~11 seconds (its own CSP even blocks its own stylesheets) and serves an incomplete TLS chain, which destroyed the page context the adapter read rows from. Fixed by capturing the table's own response through request interception and asking its DataTable for the whole list in a single draw — verified live: 3,749 tenders in 33s, 91% with value, 0 parse problems. One request instead of ~75 paged ones. **EMD is still not available:** it is absent from the listing JSON, and the detail page needs a POST whose CSRF field the listing renders as a literal placeholder. |
+| Gujarat (nProcure) | 3,749 live | 91% | **0** | **The adapter was broken in production** — last successful run 24 Nov, 64 failed runs in three days, so the data was going stale unnoticed. Cause: the portal now reloads its own homepage every ~11 seconds (its own CSP even blocks its own stylesheets) and serves an incomplete TLS chain, which destroyed the page context the adapter read rows from. Fixed by capturing the table's own response through request interception and asking its DataTable for the whole list in a single draw — verified live: 3,749 tenders in 33s, 91% with value, 0 parse problems. One request instead of ~75 paged ones. **EMD is now captured too** (see the later update): `POST /view-nit-home` needs nothing but a tender id — the `_csrf` field the listing renders is the literal word `token` and is not required. |
 | Telangana + Andhra (Vupadhi) | 4,363 | 80% | **0** | Same shape of problem, behind jCryption. `viewtender(<procId>)` ids are captured but no GET URL is known. Deferred for the same reason. |
 | **ISRO** | 113 | 0 | 0 | Verified live: the detail page (`homeTenderView?tenderId=`) is a 4.7 KB stub with two label/value pairs and no money. ISRO genuinely publishes none. Nothing to gain. |
 | HPCL / BPCL | 102 | 0 | 0 | No public per-tender page (HPCL's detail is a login-gated modal; BPCL's archive is behind an encrypted search). |
@@ -272,7 +272,7 @@ subscriber.
 | **ISRO** | 113 | **Direct.** `viewDocumentPT?tenderId=…` is a public PDF linked from each listing row. | 92/92 rows carried a link; 3 fetched (200, application/pdf, ~160 KB) |
 | **POWERGRID** | 160 | **Direct.** `/pgciltenders/Files/<guid>/…` serves the notice PDF or the Volume/Bidding zip bundles. | PDFs and zips fetched live |
 | **CPWD** | 648 | **None found.** Its public page is a JS shell; documents would need the browser flow. Not yet investigated. | listing root returns 1.3 KB of app shell |
-| **Gujarat (nProcure)** | 3,749 | **Blocked.** A documents route exists (`POST /view-nit-document`) but the listing renders its CSRF field as a literal placeholder and the table request body is encrypted client-side. The relay does not help: the gate is encryption, not a human-answerable challenge. | probed; see the Gujarat row above |
+| **Gujarat (nProcure)** | 3,749 | **Listed, not served.** The View NIT page links public `/common/download?uid=…` files, but the host serves an incomplete certificate chain, so our strict-TLS proxy cannot fetch them. See the certificate note in the later update. | documents read live; download refused with UNABLE_TO_VERIFY_LEAF_SIGNATURE |
 | **Telangana + Andhra (Vupadhi)** | 4,363 | **Blocked**, same shape, behind jCryption. | deferred since Phase B |
 | **HPCL / BPCL** | 102 | **None.** No public per-tender page exists. | adapter headers, re-read |
 | **Bihar** | 1,146 | **None.** The feed carries no document field. | `getTenderList` inspected live |
@@ -298,3 +298,143 @@ session for up to `GEPNIC_RELAY_TTL_MS` (3 minutes), bounded by
 `GEPNIC_MAX_CONCURRENT_DOWNLOADS`. `GEPNIC_RELAY_MAX_BYTES` (25 MB) caps what is
 stored, because the bytes live in Postgres rather than object storage — this
 deployment has no storage credential, only the browser's publishable key.
+
+---
+
+## Update, later on 27 November 2026: Gujarat solved
+
+**Gujarat (nProcure) is no longer blocked, and my earlier conclusion was wrong.**
+The *table listing* really is built from an encrypted request (we let the
+portal's own JavaScript make it and read the plaintext reply). But the detail
+page is not: `POST /view-nit-home` with **nothing but a tender id** returns the
+View NIT page carrying `Estimated Cost Value`, `Bid Security/EMD/Proposal
+Security`, `Bidding Processing Fee`, where each is payable, and the document
+list. The `_csrf` field the listing renders is the literal word `token` and is
+not needed. Verified live: value 113635645.17, **EMD 1136400**, fee 18000, 12
+documents.
+
+One trap worth recording: the portal writes money as `1,136,400 INR. ()`. The
+shared `toMoney` strips currency words but not that trailing bracket, so the
+whole value read as NaN and was silently dropped. The adapter now hands over the
+bare figure.
+
+### Where the money stands after this
+
+| Portal | Open | Value | EMD |
+|---|---|---|---|
+| GeM | 43,332 | from the public bid PDF | from the public bid PDF |
+| GePNIC | ~46,000 | 83% of open tenders | 94% where the detail page was read |
+| **Gujarat** | **3,749** | **91%** | **now captured** |
+| CPWD | 648 | 97% | 93% |
+| POWERGRID | 160 | published as 0 | captured |
+| **Telangana + Andhra** | **4,363** | **80%** | **still missing** |
+| ISRO / HPCL / BPCL / Bihar | 1,417 | portals publish none (verified) | none |
+
+**Telangana + Andhra is now the only real money gap left.** The portal publishes
+both figures — Telangana's own platform fee is computed from the estimated
+contract value — but its full listing and detail flow sit behind jCryption. It
+deserves exactly the treatment Gujarat just had: look for the plain route that
+the encrypted one shadows.
+
+### Gujarat documents: listed, not served, and the decision that would change it
+
+`tender.nprocure.com` serves an **incomplete certificate chain** — a strict HTTPS
+client fails with `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, which is why the crawler
+reads it inside a browser context that tolerates it (the Bihar adapter carries
+the same note). Our document proxy uses a strict client, so it cannot fetch
+`/common/download?uid=…` even though those files are public and need no login.
+
+So those documents are stored **without a url** and listed as "On the source
+portal" — the same rule as everywhere: never show a download button that cannot
+work. Three ways to change that, in order of preference:
+
+1. **Ship the missing intermediate certificate** to the proxy. The correct fix
+   for a broken chain: verification then succeeds properly instead of being
+   skipped.
+2. **Fetch through a browser context on demand**, as the GePNIC relay already
+   does (no CAPTCHA here, so no user interaction) — consistent with how this
+   codebase already treats the portal, and the relaxation stays scoped to one
+   browser context.
+3. Relax TLS verification in the proxy for named hosts. **Not recommended**: it
+   weakens a security control for every request to save two hosts.
+
+
+---
+
+## Update, 27 November 2026 (final pass): Telangana, Andhra and CPWD settled
+
+### Telangana + Andhra (Vupadhi) — EMD now captured
+
+The earlier verdict, "behind jCryption, not reachable", was wrong about the
+detail page. What was actually wrong was the function I looked for.
+
+- The **homepage preview blocks** open a tender with `viewtender(procId)`.
+- The **full listing** (reached via `#viewCurrentall`, on
+  `TenderDetailsHome.html`) uses a different pair of handles per row:
+  `viewBtn(indentId, tenderCategory, procurementId)` for the tender and
+  `fnviewTenderDocuments(procurementId, indentId)` for its documents.
+
+I had only ever searched for `viewtender`, so 1,537 of 1,542 rows looked
+handle-less. Reading `viewBtn`'s source settled the rest: it fills the page's own
+`tenderDetailsHome` form, POSTs it to `ViewTender.html`, and — the detail that
+cost the most time — opens a **blank** popup first and submits into it. So
+`waitForLoadState('domcontentloaded')` resolves instantly on `about:blank`; the
+code now waits for the popup to navigate to `ViewTender` instead.
+
+On that page the EMD is **not** a label/value pair. It is a "Bid Security
+Details" table with its headers on one row and the figures on the next, so a
+pair walk returns `"Bid Security (INR)" => "Bid Security In Favour Of"` — a
+plausible non-answer. It is read positionally instead.
+
+Verified live, four Telangana tenders and three Andhra:
+
+| Tender | Estimated value | EMD |
+|---|---|---|
+| 748905 | 118,170,000,000 | 5,000,000 |
+| 750243 | 8,118,471,237 | 81,184,712 (1%) |
+| 749560 | 3,365,581,575 | 33,655,816 (1%) |
+| AP 1010094 | 2,950,788,956 | 59,015,779 (2%) |
+
+Two further fixes fell out of this:
+
+1. **The full-listing step was flaky and silently cost ~99% of the crawl.**
+   Telangana lays a modal over `#viewCurrentall` and Andhra renders it
+   zero-sized; when the click missed, the crawl fell back to the ~10 homepage
+   preview blocks and still logged success. It now retries up to three times and
+   checks that it actually reached `TenderDetailsHome`.
+2. **Never parse the listing as a detail page.** When no popup opened, the old
+   code parsed the page in front of it, whose column header reads "Estimated
+   Contract Value" — producing a record that looked detailed and carried no EMD.
+   A missing popup is now skipped and logged.
+
+Vupadhi documents are reachable the same way, via `fnviewTenderDocuments` →
+`downloadFun(docId, name, 'TenderDocuments')`. Not implemented: it needs a second
+popup per tender, so it is a deliberate next step rather than an unknown.
+
+### CPWD — no public documents, confirmed
+
+Its money was never the issue (97% value, 93% EMD, both on the listing). The open
+question was documents, and the answer is no:
+
+- The listing row's only control is `.a_viewBtn` → `ViewTender.html`.
+- That detail page carries `Estimated Cost(INR)`, `EMD (INR)` and
+  **`EMD In Favour Of`** (the one new field), plus a "Tender Documents" control.
+- Clicking that control produces **no download, no popup and no file links** for
+  an anonymous visitor. It is inert without a login.
+
+So CPWD moves from "not investigated" to "verified: no public document".
+
+### Where the money gaps stand after this pass
+
+Every portal that publishes an EMD now has it captured, or a verified reason it
+does not:
+
+| Portal | Open | EMD |
+|---|---|---|
+| GePNIC (45 portals) | ~48,000 | 94% where the detail page was read |
+| GeM | 43,557 | from the public bid PDF |
+| Telangana + Andhra | 4,412 | **now captured** |
+| Gujarat | 3,926 | **now captured** |
+| CPWD | 648 | 93%, from the listing |
+| POWERGRID | 160 | captured from the detail page |
+| ISRO / HPCL / BPCL / Bihar | 1,417 | verified: the portal publishes none |

@@ -70,6 +70,9 @@ export function parseVupadhiTender(html, state) {
     organisationChain: department,
     closingDate: closingDateRaw,
     tenderValue: null, // Not shown on the listing page
+    // Needed to open the tender's own ViewTender page, which is the only place
+    // the EMD appears. Not stored — it is the portal's internal handle.
+    procId,
     state,
   };
 }
@@ -130,6 +133,79 @@ async function launchChromium({ headless = true, launchImpl = null } = {}) {
  * Build the Vupadhi client for Telangana or Andhra Pradesh.
  * tenders({ page }) -> { content, totalElements, totalPages, page }.
  */
+/**
+ * Labels on Vupadhi's ViewTender page. Most of it is laid out as four-cell rows,
+ * [label, value, label, value], so a plain pair walk reads them.
+ */
+const DETAIL_LABELS = {
+  tenderValue: /^estimated contract value$/i,
+  periodOfWork: /^period of completion/i,
+  category: /^tender category$/i,
+  tenderType: /^(?:tender type|bidding type)$/i,
+  evaluationType: /^(?:tender )?evaluation type$/i,
+  refNo: /^enquiry\/ifb\/tender notice number$/i,
+};
+
+/** "Rs.688000.00" as the portal writes it in the Bid Security table. */
+const RUPEE_CELL = /^rs\.?\s*([\d,]+(?:\.\d+)?)$/i;
+
+/**
+ * Parse Vupadhi's ViewTender page. Pure, so it can be tested against real HTML.
+ *
+ * The EMD is the reason this exists. It is NOT a label/value pair: the portal
+ * renders a "Bid Security Details" table with the headers
+ *   Bid Security (INR) | Bid Security In Favour Of | Mode of Payment | EMD Applicable
+ * and the figures on the row beneath, e.g.
+ *   Rs.688000.00 | THE SINGARENI COLLIERIES COMPANY LIMITED | Online Payment,Challan Generation
+ * so it has to be read positionally. Verified live on both Telangana and Andhra
+ * portals, 27 November 2026.
+ *
+ * The page lists "Required Tender Documents" — what a bidder must upload — but
+ * links no downloadable file, so no documents are returned.
+ */
+export function parseVupadhiDetail(html) {
+  const $ = cheerio.load(html || '');
+  const out = {};
+
+  const values = new Map();
+  $('tr').each((_, tr) => {
+    const cells = $(tr).children('td,th');
+    for (let i = 0; i + 1 < cells.length; i += 2) {
+      const label = cleanText(cells.eq(i).text());
+      const value = cleanText(cells.eq(i + 1).text());
+      if (!label || !value || label.length > 70) continue;
+      if (!values.has(label)) values.set(label, value);
+    }
+  });
+  for (const [field, pattern] of Object.entries(DETAIL_LABELS)) {
+    const key = [...values.keys()].find((k) => pattern.test(k));
+    if (key) out[field] = values.get(key);
+  }
+
+  // The Bid Security block: find the table that carries its headers, then read
+  // the first rupee cell beneath them.
+  $('table').each((_, tbl) => {
+    if (out.emdAmount) return;
+    const text = $(tbl).text().replace(/\s+/g, ' ');
+    if (!/bid security/i.test(text)) return;
+    $(tbl).find('tr').each((__, tr) => {
+      if (out.emdAmount) return;
+      const cells = [];
+      $(tr).children('td,th').each((___, c) => cells.push(cleanText($(c).text()) ?? ''));
+      const at = cells.findIndex((c) => RUPEE_CELL.test(c));
+      if (at < 0) return;
+      out.emdAmount = (cells[at].match(RUPEE_CELL) || [])[1];
+      // The columns that follow are, in order, who it is payable to and how.
+      const payableTo = cells[at + 1];
+      const mode = cells[at + 2];
+      if (payableTo && !RUPEE_CELL.test(payableTo)) out.emdPayableTo = payableTo;
+      if (mode && !RUPEE_CELL.test(mode)) out.paymentMode = mode;
+    });
+  });
+
+  return out;
+}
+
 export function createVupadhiClient(opts = {}) {
   const {
     baseUrl,
@@ -137,6 +213,11 @@ export function createVupadhiClient(opts = {}) {
     timeoutMs = config.crawler?.timeoutMs ?? 45_000,
     requestDelayMs = config.crawler?.requestDelayMs ?? 1_500,
     maxPages = config.crawler?.maxPages ?? 40,
+    // Open each tender's ViewTender page for the EMD, which the listing never
+    // carries. Bounded and paced like the other detail captures.
+    fetchDetails = config.crawler?.fetchDetails ?? false,
+    maxDetails = config.crawler?.maxDetails ?? 120,
+    knownSourceIds = null,
     headless = true,
     launchImpl = null,
   } = opts;
@@ -209,10 +290,23 @@ export function createVupadhiClient(opts = {}) {
         for (const sel of ['#tgep-overlay', '#tgep-scope']) document.querySelector(sel)?.remove();
       }).catch(() => {});
 
-      const link = await pg.$('#viewCurrentall').catch(() => null);
-      if (link) {
-        // Andhra Pradesh renders the control zero-sized, which makes a real click
-        // time out; dispatching the event runs the same handler.
+      // The control is intermittent: Telangana lays a modal over it and Andhra
+      // renders it zero-sized, so a click can land on neither. When it fails the
+      // crawl falls back to the ~10 homepage preview blocks instead of the full
+      // ~1,500-row listing, and no tender carries the handle its detail page
+      // needs. Worth retrying rather than accepting a 1% crawl.
+      let link = await pg.$('#viewCurrentall').catch(() => null);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt) {
+          log.warn('vupadhi retrying the full-listing control', { baseUrl, attempt });
+          await pg.goto(`${baseUrl}/login.html`, { waitUntil: 'networkidle', timeout: timeoutMs }).catch(() => {});
+          await pg.waitForTimeout(2500);
+          await pg.evaluate(() => {
+            for (const sel of ['#tgep-overlay', '#tgep-scope']) document.querySelector(sel)?.remove();
+          }).catch(() => {});
+          link = await pg.$('#viewCurrentall').catch(() => null);
+        }
+        if (!link) continue;
         const realClick = await link.click({ timeout: 10_000 }).then(() => true).catch(() => false);
         if (!realClick) {
           await pg.evaluate(() => document.querySelector('#viewCurrentall')
@@ -220,8 +314,13 @@ export function createVupadhiClient(opts = {}) {
         }
         await pg.waitForLoadState('networkidle', { timeout: timeoutMs }).catch(() => {});
         await pg.waitForTimeout(2500);
-      } else {
-        log.warn('vupadhi "view all" control not found', { baseUrl });
+        // Did we actually reach a listing worth reading?
+        const rowCount = await pg.evaluate(() => Math.max(0, ...[...document.querySelectorAll('table[id]')]
+          .map((t) => t.querySelectorAll('tbody tr').length))).catch(() => 0);
+        if (rowCount >= 10 && /TenderDetailsHome/i.test(pg.url())) break;
+      }
+      if (!/TenderDetailsHome/i.test(pg.url())) {
+        log.warn('vupadhi full listing not reached after retries; keeping the homepage preview', { baseUrl, url: pg.url() });
       }
 
       // The listing is a DataTable whose id differs between the two portals, so
@@ -250,15 +349,32 @@ export function createVupadhiClient(opts = {}) {
           const txt = (el) => (el.textContent || '').replace(/\s+/g, ' ').trim();
           return {
             headers: [...t.querySelectorAll('thead th')].map(txt),
-            rows: [...t.querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map(txt)),
+            // Each row's own viewtender(procId) handle comes back with its text:
+            // it is the only way to open that tender's page, where the EMD is.
+            rows: [...t.querySelectorAll('tbody tr')].map((tr) => {
+              // Each row's own handles. The full listing opens a tender with
+              // viewBtn(a,b,c) and its documents with fnviewTenderDocuments(d,e);
+              // the homepage preview blocks use viewtender(procId) instead.
+              const view = tr.innerHTML.match(/viewBtn\((\d+)\s*,\s*(\d+)\s*,\s*(\d+)\)/i);
+              const docs = tr.innerHTML.match(/fnviewTenderDocuments\((\d+)\s*,\s*(\d+)\)/i);
+              return {
+                cells: [...tr.querySelectorAll('td')].map(txt),
+                viewArgs: view ? view.slice(1).map(Number) : null,
+                docArgs: docs ? docs.slice(1).map(Number) : null,
+                procId: (tr.innerHTML.match(/viewtender\((\d+)\)/i) || [])[1] || null,
+              };
+            }),
           };
         }, tableId).catch(() => ({ headers: [], rows: [] }));
 
         for (let p = 0; p < maxPages; p++) {
           const { headers, rows } = await readPage();
           const before = byId.size;
-          for (const cells of rows) {
-            const dto = parseVupadhiRow(headers, cells, state);
+          for (const row of rows) {
+            const dto = parseVupadhiRow(headers, row.cells, state);
+            if (row.procId) dto.procId = row.procId;
+            if (row.viewArgs) dto.viewArgs = row.viewArgs;
+            if (row.docArgs) dto.docArgs = row.docArgs;
             if (dto.tenderId && !byId.has(dto.tenderId)) byId.set(dto.tenderId, dto);
           }
           const advanced = await pg.evaluate((id) => {
@@ -304,7 +420,63 @@ export function createVupadhiClient(opts = {}) {
 
       const content = [...byId.values()];
       if (!content.length) throw new SourceError(`Vupadhi portal (${state}) returned no parseable tenders.`);
-      log.info('vupadhi crawl complete', { baseUrl, state, rows: content.length });
+
+      // The EMD lives only on the ViewTender page, which the portal opens from
+      // its own viewtender(procId) handler as a popup carrying a POST. We call
+      // that handler rather than reconstructing the request, so the portal
+      // builds and signs it exactly as it does for a visitor.
+      let detailed = 0;
+      if (fetchDetails) {
+        // Which opener the page in front of us actually defines. The full listing
+        // (TenderDetailsHome) has viewBtn; the homepage preview has viewtender.
+        // Calling the absent one is a silent no-op that would otherwise burn the
+        // whole detail budget on tenders we cannot open from here.
+        const available = await pg.evaluate(() => ({
+          viewBtn: typeof window.viewBtn === 'function',
+          viewtender: typeof window.viewtender === 'function',
+        })).catch(() => ({ viewBtn: false, viewtender: false }));
+        log.info('vupadhi detail openers available', { baseUrl, ...available });
+        let left = maxDetails;
+        for (const dto of content) {
+          if (left <= 0) break;
+          const handle = dto.viewArgs && available.viewBtn ? { fn: 'viewBtn', args: dto.viewArgs }
+            : dto.procId && available.viewtender ? { fn: 'viewtender', args: [Number(dto.procId)] }
+              : null;
+          if (!handle) continue; // not openable from this page; costs no budget
+          if (knownSourceIds && knownSourceIds.has(dto.tenderId)) continue;
+          left -= 1;
+          let popup = null;
+          try {
+            const popupPromise = ctx.waitForEvent('page', { timeout: Math.min(20_000, timeoutMs) }).catch(() => null);
+            await pg.evaluate(({ fn, args }) => { window[fn]?.(...args); }, handle).catch(() => {});
+            popup = await popupPromise;
+            // Only ever parse the popup. Falling back to the listing page would
+            // read its column headers as if they were this tender's fields —
+            // "Estimated Contract Value" is a header there — and quietly produce
+            // a record that looks detailed but carries no EMD.
+            if (!popup) {
+              log.warn('vupadhi detail popup did not open', { tenderId: dto.tenderId });
+              continue;
+            }
+            // viewBtn opens a BLANK popup and only then submits the form into
+            // it, so 'domcontentloaded' resolves immediately on about:blank.
+            // Wait for the real navigation instead of guessing a delay.
+            await popup.waitForURL(/ViewTender/i, { timeout: Math.min(30_000, timeoutMs) })
+              .catch(() => {});
+            await popup.waitForLoadState('domcontentloaded').catch(() => {});
+            await popup.waitForTimeout(800);
+            const detail = parseVupadhiDetail(await popup.content());
+            if (detail.emdAmount || detail.tenderValue) { Object.assign(dto, detail); detailed += 1; }
+          } catch (err) {
+            log.warn('vupadhi detail fetch failed', { tenderId: dto.tenderId, error: err.message });
+          } finally {
+            if (popup) await popup.close().catch(() => {});
+            if (requestDelayMs) await new Promise((r) => setTimeout(r, requestDelayMs));
+          }
+        }
+      }
+
+      log.info('vupadhi crawl complete', { baseUrl, state, rows: content.length, detailed });
       return { content, totalElements: content.length, totalPages: 1, page: 0 };
     } finally {
       await browser.close().catch(() => {});

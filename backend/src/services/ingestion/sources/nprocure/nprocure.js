@@ -39,6 +39,85 @@ export function parseNprocureRow(row, state = 'Gujarat') {
   return { tenderId, refNo, title, organisationChain: department, closingDate, tenderValue, state };
 }
 
+/**
+ * Labels on nProcure's "View NIT" page. The listing publishes only the estimated
+ * contract value, so everything else a bidder needs — the EMD above all — lives
+ * here. Verified live on 27 November 2026: POST /view-nit-home with nothing but
+ * the tender id returns this page; the `_csrf` field the listing renders is the
+ * literal word "token" and is not required.
+ */
+const DETAIL_LABELS = {
+  tenderValue: /^estimated cost value/i,
+  emdAmount: /^bid security\/?emd/i,
+  tenderFee: /^bidding processing fee(?!\s+payable)/i,
+  feePayableTo: /^bidding processing fee payable to/i,
+  feePayableAt: /^bidding processing fee payable at/i,
+  emdPayableTo: /payable to/i,
+  emdPayableAt: /payable at/i,
+  feeExemption: /^tender fee exempted/i,
+};
+
+const MONEY_FIELDS = new Set(['tenderValue', 'emdAmount', 'tenderFee']);
+
+const NO_VALUE = /^(?:na|n\/a|nil|none|-{1,2}|0(?:\.0+)?(?:\s*inr\.?\s*\(\s*\))?)$/i;
+
+/**
+ * Parse nProcure's View NIT page. Pure, so it can be tested against real HTML.
+ *
+ * Money arrives as "1,136,400 INR. ()" — the trailing unit and empty bracket are
+ * the portal's own formatting and the shared money parser reads through them.
+ * Documents are listed with public /common/download links, which are returned
+ * so a caller can decide what to do with them.
+ */
+export function parseNprocureDetail(html) {
+  const $ = cheerio.load(html || '');
+  const values = new Map();
+  $('tr').each((_, tr) => {
+    const cells = $(tr).children('td,th');
+    for (let i = 0; i + 1 < cells.length; i += 2) {
+      const label = cleanText(cells.eq(i).text());
+      const value = cleanText(cells.eq(i + 1).text());
+      if (!label || !value || label.length > 70) continue;
+      if (!values.has(label)) values.set(label, value);
+    }
+  });
+
+  const out = {};
+  for (const [field, pattern] of Object.entries(DETAIL_LABELS)) {
+    // "payable to"/"payable at" appear under both the fee and the EMD, so the
+    // fee's own keys are matched first and then excluded.
+    const key = [...values.keys()].find((k) => pattern.test(k)
+      && !(field.startsWith('emd') && /processing fee/i.test(k)));
+    if (!key) continue;
+    const value = values.get(key);
+    if (NO_VALUE.test(value)) continue;
+    // The portal writes money as "1,136,400 INR. ()". The shared money
+    // coercion strips the currency words but not that trailing bracket, so the
+    // whole value would read as NaN and be dropped. Hand it the bare figure.
+    if (MONEY_FIELDS.has(field)) {
+      const figure = (value.match(/\d[\d,]*(?:\.\d+)?/) || [])[0];
+      if (!figure) continue;
+      out[field] = figure;
+      continue;
+    }
+    out[field] = value;
+  }
+
+  const documents = [];
+  const seen = new Set();
+  $('a[href*="/common/download" i]').each((_, a) => {
+    const href = $(a).attr('href') ?? '';
+    const name = cleanText($(a).text())
+      ?? cleanText(decodeURIComponent((href.match(/[?&]name=([^&]+)/) || [])[1] ?? ''));
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    documents.push({ name, type: 'Tender Document', href });
+  });
+  if (documents.length) out.documents = documents;
+
+  return out;
+}
+
 async function launchChromium({ headless = true, launchImpl = null } = {}) {
   if (launchImpl) return launchImpl();
   let chromium;
@@ -63,6 +142,11 @@ export function createNprocureClient(opts = {}) {
     // Below this many rows we keep waiting, so a stray 10-row refresh payload
     // is never mistaken for the full table.
     pageLen = 50,
+    // Open each tender's View NIT page for the fields the listing omits — the
+    // EMD above all. Bounded and paced like the GePNIC detail capture.
+    fetchDetails = config.crawler?.fetchDetails ?? false,
+    maxDetails = config.crawler?.maxDetails ?? 120,
+    knownSourceIds = null,
     headless = true,
     launchImpl = null,
   } = opts;
@@ -151,7 +235,36 @@ export function createNprocureClient(opts = {}) {
 
       const content = [...byId.values()];
       if (!content.length) throw new SourceError('nProcure returned no parseable tenders.');
-      log.info('nprocure crawl complete', { baseUrl, rows: content.length });
+
+      // The listing carries the estimated value but no EMD. One POST per tender
+      // to its View NIT page fills the EMD, the processing fee, where each is
+      // payable and the document list. Done inside this browser context because
+      // the portal serves an incomplete certificate chain, which a plain HTTPS
+      // client refuses (UNABLE_TO_VERIFY_LEAF_SIGNATURE).
+      let detailed = 0;
+      if (fetchDetails) {
+        let left = maxDetails;
+        for (const dto of content) {
+          if (left <= 0) break;
+          if (!dto.tenderId) continue;
+          if (knownSourceIds && knownSourceIds.has(dto.tenderId)) continue;
+          left -= 1;
+          try {
+            const res = await ctx.request.post(`${baseUrl}/view-nit-home`, {
+              form: { tenderid: dto.tenderId },
+              timeout: drawTimeoutMs,
+              maxRedirects: 5,
+            });
+            const detail = parseNprocureDetail((await res.body()).toString('utf8'));
+            if (Object.keys(detail).length) { Object.assign(dto, detail); detailed += 1; }
+          } catch (err) {
+            log.warn('nprocure detail fetch failed', { tenderId: dto.tenderId, error: err.message });
+          }
+          if (requestDelayMs) await new Promise((r) => setTimeout(r, requestDelayMs));
+        }
+      }
+
+      log.info('nprocure crawl complete', { baseUrl, rows: content.length, detailed });
       return { content, totalElements: content.length, totalPages: 1, page: 0 };
     } finally {
       await browser.close().catch(() => {});

@@ -39,7 +39,7 @@ const SYSTEM = { scope: 'system' };
 const GEM_PROVIDER_ID = 'gem';
 // Bespoke adapters whose portal publishes a per-tender detail page worth
 // opening for the fields its listing omits (money, pre-qualification).
-const DETAIL_ADAPTERS = new Set(['powergrid']);
+const DETAIL_ADAPTERS = new Set(['powergrid', 'nprocure', 'vupadhi']);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -65,9 +65,13 @@ export function createJobs(db, deps = {}) {
     // Build a crawler client for one portal. Most portals are GePNIC; some run
     // their own software and get a dedicated adapter (selected by portal.adapter).
     makeCrawlerClient = (portal, extra = {}) => {
-      if (portal.adapter === 'nprocure') return createNprocureClient({ baseUrl: portal.baseUrl, state: portal.state });
+      // nProcure takes the detail-capture options (see DETAIL_ADAPTERS): its
+      // listing has the value but not the EMD.
+      if (portal.adapter === 'nprocure') return createNprocureClient({ baseUrl: portal.baseUrl, state: portal.state, ...extra });
       if (portal.adapter === 'bihar') return createBiharClient({ baseUrl: portal.baseUrl, state: portal.state });
-      if (portal.adapter === 'vupadhi') return createVupadhiClient({ baseUrl: portal.baseUrl, state: portal.state });
+      // Vupadhi takes the detail-capture options (see DETAIL_ADAPTERS): the EMD
+      // is only on each tender's own ViewTender page.
+      if (portal.adapter === 'vupadhi') return createVupadhiClient({ baseUrl: portal.baseUrl, state: portal.state, ...extra });
       if (portal.adapter === 'isro') return createIsroClient({ baseUrl: portal.baseUrl, state: portal.state });
       // POWERGRID takes the detail-capture options (see DETAIL_ADAPTERS).
       if (portal.adapter === 'powergrid') return createPowergridClient({ baseUrl: portal.baseUrl, state: portal.state, ...extra });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createNprocureClient, parseNprocureRow } from '../src/services/ingestion/sources/nprocure/nprocure.js';
+import { createNprocureClient, parseNprocureDetail, parseNprocureRow } from '../src/services/ingestion/sources/nprocure/nprocure.js';
 import { normalizeCpppTender } from '../src/services/ingestion/sources/cppp/normalize.js';
 
 // A real row from POST /beforeLoginTenderTableList (shape { "1","2","3" }).
@@ -113,5 +113,64 @@ describe('nProcure client (captures the table response, surviving the self-reloa
       () => createNprocureClient({ launchImpl: async () => browser, timeoutMs: 1000 }).tenders({ page: 0 }),
       /no parseable tenders/,
     );
+  });
+});
+
+// nProcure's "View NIT" page, reached with POST /view-nit-home and nothing but a
+// tender id (the _csrf field the listing renders is the literal word "token" and
+// is not required). Labels and the money formatting are copied from the live
+// page, read on 27 November 2026 — note "1,136,400 INR. ()", whose trailing unit
+// and empty bracket defeat the shared money coercion if passed through raw.
+const DETAIL_HTML = `<table>
+  <tr><td>Estimated Cost Value</td><td>113635645.17 INR. ()</td></tr>
+  <tr><td>Bidding Processing Fee ( OFFLINE)</td><td>18,000 INR. ()</td></tr>
+  <tr><td>Bidding Processing Fee Payable to</td><td>Executive Engineer, P.H.works Division</td></tr>
+  <tr><td>Bidding Processing Fee Payable at</td><td>Khambhaliya</td></tr>
+  <tr><td>Tender Fee Exempted</td><td>No</td></tr>
+  <tr><td>Bid Security/EMD/Proposal Security INR ( OFFLINE)</td><td>1,136,400 INR. ()</td></tr>
+  <tr><td>Bid Security/EMD/Proposal Security INR Payable to</td><td>Executive Engineer, P.H. Works Division</td></tr>
+  <tr><td>Bid Security/EMD/Proposal Security INR Payable at</td><td>Khambhaliya</td></tr>
+  <tr><td><a href="/common/download?uid=abc-123&name=2.0%20volume%201%20B%20GCC%201.pdf">2.0 volume 1 B GCC 1.pdf</a></td><td>x</td></tr>
+  <tr><td><a href="/common/download?uid=def-456&name=Price%20Bid.pdf">Price Bid.pdf</a></td><td>x</td></tr>
+</table>`;
+
+describe('nProcure View NIT page (the EMD the listing omits)', () => {
+  it('reads value, EMD and fee as bare figures the money parser can take', () => {
+    const d = parseNprocureDetail(DETAIL_HTML);
+    assert.equal(d.tenderValue, '113635645.17');
+    assert.equal(d.emdAmount, '1,136,400');
+    assert.equal(d.tenderFee, '18,000');
+  });
+
+  it('keeps the fee and the EMD payable details apart', () => {
+    const d = parseNprocureDetail(DETAIL_HTML);
+    assert.equal(d.feePayableAt, 'Khambhaliya');
+    assert.match(d.feePayableTo, /P\.H\.works Division/);
+    assert.match(d.emdPayableTo, /P\.H\. Works Division/);
+    assert.notEqual(d.emdPayableTo, d.feePayableTo, 'the two are different offices on this tender');
+  });
+
+  it('lists the documents the page links', () => {
+    const d = parseNprocureDetail(DETAIL_HTML);
+    assert.equal(d.documents.length, 2);
+    assert.deepEqual(d.documents.map((x) => x.name), ['2.0 volume 1 B GCC 1.pdf', 'Price Bid.pdf']);
+  });
+
+  it('stores real money once merged onto the listing row', () => {
+    const dto = { ...parseNprocureRow(ROW), ...parseNprocureDetail(DETAIL_HTML) };
+    const { record } = normalizeCpppTender(dto);
+    assert.equal(Number(record.estimatedValue), 113635645.17);
+    assert.equal(Number(record.emdAmount), 1136400);
+    assert.equal(record.emdStatus, 'present');
+    assert.equal(Number(record.tenderFee), 18000);
+    // The files are public but the portal serves an incomplete certificate
+    // chain, so they are listed without a url rather than offered as a download
+    // our proxy would fail to fetch.
+    assert.equal(record.hasDocuments, true);
+    for (const doc of record.documents) assert.equal(doc.url, null);
+  });
+
+  it('returns nothing for a page without those rows', () => {
+    assert.deepEqual(parseNprocureDetail('<html><body><p>nothing</p></body></html>'), {});
   });
 });
