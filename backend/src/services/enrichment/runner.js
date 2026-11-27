@@ -27,7 +27,7 @@ import { extractPdfText } from './pdfText.js';
 import { extractTenderFields } from './fields.js';
 import { extractTenderTerms } from './terms.js';
 import { boqTextFrom, extractGemBoq, extractScheduleBoq, isBoqDocument, parseBoqSpreadsheet } from './boq.js';
-import { extractDocumentSections, isTenderSpecificDocument } from './sections.js';
+import { extractCuedClauses, extractDocumentSections, isTenderSpecificDocument } from './sections.js';
 import { corrigendumFromDocument, upsertCorrigendum } from '../ingestion/corrigenda.js';
 import { normalizeCorrigendum } from '../ingestion/sources/cppp/normalize.js';
 import { assessFields } from './sanity.js';
@@ -51,7 +51,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // NIT's eligibility and payment terms are read, not just GeM's labelled
 // template), a schedule of quantities printed inside the document, and an
 // amendment the portal published only as a file.
-export const EXTRACTOR_VERSION = 5;
+// v6: merges the three term readers per COLUMN rather than taking only the
+// first that matched, so a column absent from one template is filled from the
+// document's own prose. Every tender processed earlier is worth another pass.
+export const EXTRACTOR_VERSION = 6;
 
 /**
  * Choose the document most likely to be the tender notice (NIT).
@@ -168,13 +171,22 @@ export async function runEnrichment(db, opts = {}) {
       // without the second pass its eligibility and payment clauses -- which
       // are right there in the file we just downloaded -- go unread.
       const labelled = extractTerms(text);
-      // ...but only from a document about THIS tender. A standing attachment
-      // (an Act, a standard bid document, a procurement manual) would put the
-      // same boilerplate on every tender that carries it.
-      const sections = labelled.matched || !isTenderSpecificDocument(doc)
-        ? { matched: 0 }
-        : extractSections(text);
-      const terms = labelled.matched ? labelled : sections;
+      // The three readers are merged PER COLUMN, not per document. Taking
+      // whichever reader matched first and ignoring the rest left a column
+      // empty whenever its field was simply absent from that template -- a GeM
+      // bid with no "Payment Timelines" row showed nothing for payment while
+      // its own text said "Payment shall be released only after...".
+      //
+      // Only a document about THIS tender is read as prose, though: a standing
+      // attachment (an Act, a standard bid document, a procurement manual)
+      // would stamp the same boilerplate on every tender that carries it.
+      const readable = isTenderSpecificDocument(doc);
+      const sections = readable ? extractSections(text) : { matched: 0 };
+      const cued = readable ? extractCuedClauses(text) : { matched: 0 };
+      const terms = { matched: labelled.matched + sections.matched + cued.matched };
+      for (const field of ['eligibility', 'payment', 'delivery', 'penalty']) {
+        terms[field] = labelled[field] ?? sections[field] ?? cued[field] ?? null;
+      }
 
       // The bill of quantities, when this tender has none yet. Two sources,
       // tried in order of certainty: the bid document's own item and quantity

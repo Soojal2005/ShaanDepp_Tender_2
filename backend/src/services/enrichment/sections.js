@@ -161,3 +161,81 @@ export function isTenderSpecificDocument(doc) {
   if (!name.trim()) return false;
   return !/\bact\b|\brules?\b|\bmanual\b|guideline|\bsbd\b|standard\s*bid|general\s*condition|\bgcc\b|\bgfr\b|transparency|code\s*of\s*conduct|policy|instruction\s*to\s*bidder|\bitb\b/.test(name);
 }
+
+/**
+ * Clauses that carry no heading at all.
+ *
+ * A GeM bid states its payment rule in the additional terms as a plain
+ * sentence -- "Payment shall be released only after submission of documentary
+ * evidence of having a Functional Service Centre." -- with no "TERMS OF
+ * PAYMENT" heading above it, so the heading reader cannot see it and the
+ * labelled reader has no row for it. The column then sat NULL while the
+ * document said so in English.
+ *
+ * So: find the cue, take the sentence it belongs to, and keep it only if it
+ * reads as prose. One sentence, the department's own, never stitched together
+ * from several places.
+ */
+const CUES = {
+  payment: [
+    /\bpayments?\s+(?:shall|will|would|is\s+to|are\s+to)\s+be\b/i,
+    /\bpayment\s+(?:terms|timelines?)\s*(?::|shall|will)/i,
+    /\badvance\s+payment\b/i,
+  ],
+  delivery: [
+    /\bdelivery\s+(?:shall|will|is\s+to|period\s+(?:shall|will|is))\b/i,
+    /\b(?:completion|delivery)\s+period\s+(?:shall|will|is)\b/i,
+  ],
+  penalty: [
+    /\b(?:penalty|liquidated\s+damages)\s+(?:shall|will|of|at|@)\b/i,
+    /\bshall\s+be\s+liable\s+(?:to|for)\s+(?:a\s+)?penalt/i,
+  ],
+};
+
+const MAX_SENTENCE = 400;
+
+// A sentence ends at a full stop that is followed by space or nothing. NOT at
+// any period: "penalty at 0.5% per week" would otherwise be cut to "penalty at
+// 0.", which puts a truncated figure in front of a bidder — worse than showing
+// no clause at all.
+const TERMINATOR = /\.(?=\s|$)/g;
+
+/** The sentence around a position, bounded so a missing full stop cannot run away. */
+function sentenceAround(text, at) {
+  // Walk terminators to find the last one before the cue.
+  let from = 0;
+  TERMINATOR.lastIndex = 0;
+  let m;
+  while ((m = TERMINATOR.exec(text)) && m.index < at) from = m.index + 1;
+  const start = at - from > MAX_SENTENCE ? at - 80 : from;
+
+  const window = text.slice(start, start + MAX_SENTENCE);
+  TERMINATOR.lastIndex = Math.max(0, at - start);
+  const end = TERMINATOR.exec(window);
+  return tidy(window.slice(0, end ? end.index + 1 : MAX_SENTENCE));
+}
+
+/**
+ * Read clauses that have no heading, for the columns a heading reader missed.
+ *
+ * @param {string} text extracted PDF text
+ * @param {string[]} [fields] which columns to look for; defaults to all cued ones
+ * @returns {{payment, delivery, penalty, matched:number}}
+ */
+export function extractCuedClauses(text, fields = Object.keys(CUES)) {
+  const out = { payment: null, delivery: null, penalty: null, matched: 0 };
+  if (!text || typeof text !== 'string') return out;
+
+  for (const field of fields) {
+    for (const cue of CUES[field] ?? []) {
+      const m = cue.exec(text);
+      if (!m) continue;
+      const sentence = sentenceAround(text, m.index);
+      if (!readsAsProse(sentence)) continue;
+      out[field] = sentence.slice(0, MAX_FIELD);
+      out.matched += 1;
+      break;
+    }
+  }
+  return out;
+}

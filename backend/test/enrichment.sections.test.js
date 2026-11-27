@@ -109,3 +109,51 @@ test('ignores empty and non-string input', () => {
     assert.equal(extractDocumentSections(bad).matched, 0);
   }
 });
+
+// --- clauses with no heading at all -----------------------------------------
+// A GeM bid states its payment rule in the additional terms as a plain
+// sentence, with no "TERMS OF PAYMENT" heading, and GeM's labelled template has
+// no row for it either. The column sat NULL while the document said so in
+// English. This is the text from a live bid document.
+import { extractCuedClauses } from '../src/services/enrichment/sections.js';
+
+const ATC = `Additional Terms and Conditions
+7 . Payment shall be released only after submission of documentary evidence of
+having Functional Service Centre. 8 . Certificate of the manufacturer is
+required. Delivery shall be completed within 30 days of the supply order.
+In case of delay the seller shall be liable to penalty at 0.5% per week.`;
+
+test('reads a payment clause that has no heading above it', () => {
+  const c = extractCuedClauses(ATC);
+  assert.match(c.payment, /Payment shall be released only after submission/);
+  assert.doesNotMatch(c.payment, /Certificate of the manufacturer/, 'ran past the end of the sentence');
+});
+
+test('reads delivery and penalty from their own sentences', () => {
+  const c = extractCuedClauses(ATC);
+  assert.match(c.delivery, /within 30 days of the supply order/);
+  assert.match(c.penalty, /0\.5% per week/);
+  assert.equal(c.matched, 3);
+});
+
+test('keeps only the columns asked for', () => {
+  const c = extractCuedClauses(ATC, ['payment']);
+  assert.ok(c.payment);
+  assert.equal(c.delivery, null);
+  assert.equal(c.penalty, null);
+});
+
+test('refuses a cue whose sentence is not readable prose', () => {
+  const mojibake = 'भुगतान भुगतान /Payment shall be \u0001मा0ा \u0013 -\'.ं/स पा0ता मानदंड \u0010 करण.';
+  assert.equal(extractCuedClauses(mojibake).payment, null);
+});
+
+test('finds nothing when the document never mentions these terms', () => {
+  const c = extractCuedClauses('A notice about the supply of office stationery to the district office.');
+  assert.equal(c.matched, 0);
+  assert.equal(c.payment, null);
+});
+
+test('ignores empty and non-string input', () => {
+  for (const bad of ['', null, undefined, 5]) assert.equal(extractCuedClauses(bad).matched, 0);
+});
