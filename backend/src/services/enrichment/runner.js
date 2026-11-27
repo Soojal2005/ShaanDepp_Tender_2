@@ -50,6 +50,12 @@ const CANDIDATES_SQL = `
     FROM tenders t
     LEFT JOIN tender_enrichment e ON e.tender_id = t.id
    WHERE t.has_documents = true
+     -- has_documents only means the source LISTED documents. GePNIC lists its
+     -- files but releases them only to logged-in bidders, so those rows carry no
+     -- url and there is nothing here to download. Without this guard every such
+     -- tender would become a candidate, burn a slot that GeM needs and leave a
+     -- 'no_doc' ledger row behind.
+     AND EXISTS (SELECT 1 FROM tender_documents d WHERE d.tender_id = t.id AND d.url IS NOT NULL)
      AND t.status = 'Open'
      AND (t.estimated_value IS NULL OR t.emd_amount IS NULL OR t.tender_fee IS NULL
           OR t.eligibility_summary IS NULL OR t.payment_terms IS NULL

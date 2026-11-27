@@ -97,8 +97,8 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
   if (replacing) await q.query('DELETE FROM tender_documents WHERE tender_id = $1', [row.id]);
   for (const d of rec.documents) {
     await q.query(
-      'INSERT INTO tender_documents (tender_id, name, doc_type, url, external_id) VALUES ($1,$2,$3,$4,$5)',
-      [row.id, d.name, d.type, d.url, d.externalId]
+      'INSERT INTO tender_documents (tender_id, name, doc_type, url, external_id, size_label) VALUES ($1,$2,$3,$4,$5,$6)',
+      [row.id, d.name, d.type, d.url, d.externalId, d.sizeLabel ?? null]
     );
   }
   if (replacing) await q.query('DELETE FROM tender_boq_items WHERE tender_id = $1', [row.id]);

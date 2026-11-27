@@ -164,7 +164,105 @@ const DETAIL_LABELS = {
   emdPayableAt: ['emd payable at'],
   bidOpeningPlace: ['bid opening place'],
   contractType: ['contract type'],
+  subCategory: ['sub category'],
+  noOfCovers: ['no. of covers', 'no of covers'],
+  withdrawalAllowed: ['withdrawal allowed'],
+  docSaleStart: ['document download / sale start date'],
+  docSaleEnd: ['document download / sale end date'],
+  clarificationStart: ['clarification start date'],
+  clarificationEnd: ['clarification end date'],
+  bidSubmissionStart: ['bid submission start date'],
 };
+
+// A stored file name on the page, e.g. "Tendernotice_1.pdf" or "BOQ_982768.xls".
+// Requires something before the dot, so a bare document-type cell (".pdf" in the
+// covers table) is not mistaken for a file.
+const FILE_NAME = /^[^\s/\\]{2,120}\.(pdf|xlsx?|zip|docx?|rar|jpe?g|png|dwg|rtf|txt|csv)$/i;
+// A document-type cell in the covers table, which is just an extension.
+const BARE_EXT = /^\.(pdf|xlsx?|zip|docx?|rar|jpe?g|png|dwg|rtf|txt|csv)$/i;
+// A size cell: "502.70", "328.50", "1,238.79". The decimal part is required —
+// without it this also matched the row's serial-number cell ("1"), which then
+// became the size and pushed the real size into the description.
+const SIZE_KB = /^\d[\d,]*\.\d+$/;
+// How EMD / fee may be paid. A closed vocabulary keeps this deterministic
+// rather than guessing from arbitrary two-cell rows.
+const PAYMENT_INSTRUMENTS = /^(direct credit|demand draft|dd|fdr|bank guarantee|banker'?s cheque|challan|neft|rtgs|net ?banking|credit card|debit card|cash|pay order|e-?payment|online)$/i;
+
+/**
+ * Read the *tables* a GePNIC detail page carries, as opposed to its simple
+ * label/value rows. Pure, and exported for fixture-based tests.
+ *
+ * Three things live here that the label scan cannot reach, and that we used to
+ * discard entirely:
+ *  - `documents`  the NIT / work-item / pre-bid files, with their real names,
+ *                 descriptions and sizes. The FILES are free to anyone — no
+ *                 account is needed — but the portal serves them only after a
+ *                 CAPTCHA, which we must not solve, so we list rather than
+ *                 fetch them. The listing itself is public, and
+ *                 showing it beats telling the user "no documents were listed"
+ *                 when the portal plainly lists them.
+ *  - `covers`     the cover structure, i.e. exactly which documents a bidder has
+ *                 to put in which envelope.
+ *  - `paymentInstruments`  the instruments the EMD / fee may be paid by.
+ *
+ * The page nests the same table inside several parent tables, so everything is
+ * de-duplicated by content.
+ */
+export function parseDetailTables(html) {
+  const $ = cheerio.load(html || '');
+  const documents = new Map();
+  const covers = [];
+  const instruments = new Set();
+  const seenCover = new Set();
+
+  $('tr').each((_, tr) => {
+    const cells = [];
+    $(tr).children('td,th').each((__, c) => {
+      const text = cleanText($(c).text());
+      cells.push(text ?? '');
+    });
+    if (!cells.length || cells.length > 6) return;
+
+    // Documents: the row carries a real file name somewhere.
+    const fileAt = cells.findIndex((c) => FILE_NAME.test(c));
+    if (fileAt >= 0) {
+      const name = cells[fileAt];
+      const rest = cells.filter((c, i) => i !== fileAt && c);
+      const size = rest.find((c) => SIZE_KB.test(c)) ?? null;
+      // The description is the longest remaining non-numeric, non-serial cell.
+      const description = rest
+        .filter((c) => c !== size && !/^\d{1,3}$/.test(c))
+        .sort((a, b) => b.length - a.length)[0] ?? null;
+      if (!documents.has(name)) {
+        documents.set(name, { name, type: description, sizeLabel: size ? `${size} KB` : null });
+      }
+      return;
+    }
+
+    // Covers: "1 | Fee/PreQual/Technical | EMD | .pdf", and continuation rows
+    // for the same cover, "Documents in proof of eligibility | .pdf".
+    const extAt = cells.findIndex((c) => BARE_EXT.test(c));
+    if (extAt > 0) {
+      const serial = /^\d{1,2}$/.test(cells[0]) ? cells[0] : null;
+      const parts = cells.slice(serial ? 1 : 0, extAt).filter(Boolean);
+      const requirement = parts[parts.length - 1] ?? null;
+      const coverType = parts.length > 1 ? parts[0] : null;
+      const key = `${serial ?? ''}|${coverType ?? ''}|${requirement ?? ''}`;
+      if (requirement && !seenCover.has(key)) {
+        seenCover.add(key);
+        covers.push({ cover: serial, coverType, requirement, fileType: cells[extAt] });
+      }
+      return;
+    }
+
+    // Payment instruments: "1 | Direct Credit".
+    if (cells.length === 2 && /^\d{1,2}$/.test(cells[0]) && PAYMENT_INSTRUMENTS.test(cells[1])) {
+      instruments.add(cells[1]);
+    }
+  });
+
+  return { documents: [...documents.values()], covers, paymentInstruments: [...instruments] };
+}
 
 /**
  * Parse a CPPP tender detail page. The portal lays information out as
@@ -217,19 +315,46 @@ export function parseDetailPage(html, baseUrl = 'https://eprocure.gov.in') {
     if (v) out[field] = v;
   }
 
-  // Documents: anchors that point at a portal download.
-  const documents = [];
-  const seen = new Set();
+  // The document list, cover structure and payment instruments come from the
+  // page's tables rather than its label/value rows.
+  //
+  // Note on `url`: the anchors here are session-scoped Tapestry links that
+  // expire with the crawl, and clicking "Download as zip file" as an anonymous
+  // visitor returns the portal shell rather than a file (verified live, 27 Nov
+  // 2026) — the portal gates the file behind a CAPTCHA (the response carries a
+  // captcha image and input, and no password field or DSC requirement). The file
+  // is free to any visitor who types the code; we simply must not solve it
+  // automatically. So documents are
+  // recorded WITHOUT a url: the name, kind and size are public and worth
+  // showing, while the absence of a url is what tells the dossier to present
+  // them as "listed on the portal" instead of offering a download that cannot
+  // work.
+  const tables = parseDetailTables(html);
+
+  // A url is attached only when the anchor is a genuine file link. The CPPP
+  // ePublishing app serves real ones ("?download=NIT.pdf&type=Download"),
+  // whereas the GePNIC detail page offers session-scoped Tapestry links
+  // ("component=$DirectLink_8...&session=...") that expire with the crawl and
+  // serve the portal shell rather than the file. Keeping the first and refusing
+  // the second is what lets us list every document without ever showing a
+  // download button that cannot work.
+  const fileLinks = new Map();
   $('a[href]').each((_, a) => {
     const href = $(a).attr('href') ?? '';
-    if (!/download|directlink|docdownload|resources/i.test(href)) return;
+    if (/component=|session=/i.test(href)) return;
+    if (!/download|\.(pdf|xlsx?|zip|docx?|rar)(\?|$)/i.test(href)) return;
     const url = absoluteUrl(href, baseUrl);
     const name = cleanText($(a).text());
-    if (!url || seen.has(url)) return;
-    seen.add(url);
-    documents.push({ name: name || 'Tender document', url });
+    if (url && name && !fileLinks.has(name)) fileLinks.set(name, url);
   });
+
+  const documents = tables.documents.map((d) => ({ ...d, url: fileLinks.get(d.name) ?? null }));
+  for (const [name, url] of fileLinks) {
+    if (!documents.some((d) => d.name === name)) documents.push({ name, type: 'Tender document', sizeLabel: null, url });
+  }
   if (documents.length) out.documents = documents;
+  if (tables.covers.length) out.covers = tables.covers;
+  if (tables.paymentInstruments.length) out.paymentInstruments = tables.paymentInstruments;
 
   return out;
 }
@@ -241,12 +366,21 @@ export function parseDetailPage(html, baseUrl = 'https://eprocure.gov.in') {
  * carries only title/dates/department, while estimated value, EMD, fee and
  * category live on the detail page.
  *
- * Documents are intentionally NOT stored: live testing confirmed GePNIC tender
- * documents are not publicly downloadable (a registered-bidder login + DSC is
- * required) and the public detail page only links digital-signature / popup
- * pages, not the files — so storing them would just create dead download
- * buttons. `sourceUrl` is a durable pointer back to the portal (GePNIC has no
- * stable per-tender URL, so it is the portal's tender listing).
+ * Documents ARE stored now, but deliberately without a url. Re-verified live on
+ * 27 November 2026: the detail page lists each file with its real name, kind and
+ * size (e.g. "Tendernotice_1.pdf / Tender Notice / 502.70 KB"), but the anchors
+ * are session-scoped and "Download as zip file" returns the portal shell to an
+ * anonymous visitor because the download is CAPTCHA-gated. Verified by fetching
+ * the link with the session's own cookies: the reply carries a captcha image and
+ * input field, and NO password field and no DSC requirement. The file is free to
+ * any visitor who types the code — we just may not solve a CAPTCHA for them. Storing the names with no url gives the dossier something true to show
+ * and still cannot produce a download button that fails, which is what the old
+ * "drop them entirely" rule was protecting against. The cost of that rule was
+ * telling every user "no documents were listed by the source" about a page that
+ * plainly lists them.
+ *
+ * `sourceUrl` is a durable pointer back to the portal (GePNIC has no stable
+ * per-tender URL, so it is the portal's tender listing).
  *
  * @param {object} row  a list-level dto from parseListPage (mutated)
  * @param {string} detailHtml  the detail page HTML
@@ -255,7 +389,6 @@ export function parseDetailPage(html, baseUrl = 'https://eprocure.gov.in') {
  */
 export function applyTenderDetail(row, detailHtml, { baseUrl = 'https://eprocure.gov.in', sourceUrl = null } = {}) {
   const detail = parseDetailPage(detailHtml, baseUrl);
-  delete detail.documents; // GePNIC documents are not publicly downloadable (see above)
   for (const [key, value] of Object.entries(detail)) {
     if (value !== null && value !== undefined && value !== '') row[key] = value;
   }

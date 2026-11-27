@@ -134,6 +134,37 @@ describe('POWERGRID detail page (the money the index omits)', () => {
     assert.match(record.eligibilitySummary, /Pre-qualification: Three similar supplies/);
   });
 
+  it('captures the tender documents POWERGRID serves publicly', () => {
+    // Every detail page also carries an ABSOLUTE link to a site-wide
+    // "Whistle Blower & Fraud Prevention Policy" PDF on www.powergrid.in. That is
+    // not a tender document and must not be attached to the tender.
+    const html = `<table>
+      <tr><td>Tender Emd</td><td>99000</td></tr>
+      <tr><td><a href="https://www.powergrid.in/sites/default/files/code_of_conduct_policies/Whistle_Blower_Fraud_Prevention_Policy.pdf">Whistle Blower Policy</a></td></tr>
+      <tr><td><a href="../Files/59d0ce2e/Final_Published_GeM_Bid.pdf">Final_Published_GeM_Bid.pdf</a></td></tr>
+      <tr><td><a href="../Files/59d0ce2e/Volume-I.zip">Volume-I.zip</a></td></tr>
+    </table>`;
+    const d = parsePowergridDetail(html, { baseUrl: 'https://apps.powergrid.in' });
+    assert.equal(d.documents.length, 2, 'the site-wide policy PDF is not a tender document');
+    const names = d.documents.map((x) => x.name);
+    assert.deepEqual(names, ['Final_Published_GeM_Bid.pdf', 'Volume-I.zip']);
+    for (const doc of d.documents) {
+      assert.match(doc.url, /^https:\/\/apps\.powergrid\.in\/pgciltenders\/Files\//);
+    }
+    assert.equal(d.documents[0].type, 'Tender Document');
+    assert.equal(d.documents[1].type, 'Bid document bundle');
+  });
+
+  it('carries those documents through the normaliser as downloadable', () => {
+    const html = '<table><tr><td><a href="../Files/abc/Bidding_Doc.zip">Bidding_Doc.zip</a></td></tr></table>';
+    const row = { tenderId: 'T1', title: 'T', closingDate: '28-Dec-2026 04:00 PM' };
+    Object.assign(row, parsePowergridDetail(html, { baseUrl: 'https://apps.powergrid.in' }));
+    const { record } = normalizeCpppTender(row);
+    assert.equal(record.hasDocuments, true);
+    assert.equal(record.documents.length, 1);
+    assert.ok(record.documents[0].url, 'a public file keeps its url so the proxy can serve it');
+  });
+
   it('returns nothing for an empty or unrecognised page', () => {
     assert.deepEqual(parsePowergridDetail(''), {});
     assert.deepEqual(parsePowergridDetail('<html><body><p>maintenance</p></body></html>'), {});

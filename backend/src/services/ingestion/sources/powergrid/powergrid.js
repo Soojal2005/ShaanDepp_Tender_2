@@ -122,7 +122,8 @@ const EMPTY_VALUE = /^(?:na|n\/a|nil|none|-{1,2}|not applicable)$/i;
  * @param {string} html
  * @returns {object} the fields found, e.g. { tenderValue, emdAmount, tenderFee, preQualification }
  */
-export function parsePowergridDetail(html) {
+export function parsePowergridDetail(html, { baseUrl = 'https://apps.powergrid.in' } = {}) {
+  const root = String(baseUrl).replace(/\/$/, '');
   const $ = cheerio.load(html || '');
   const values = new Map();
   $('tr').each((_, tr) => {
@@ -145,6 +146,35 @@ export function parsePowergridDetail(html) {
     if (EMPTY_VALUE.test(value)) continue;
     out[field] = value;
   }
+
+  // The tender's own documents, which POWERGRID serves publicly from
+  // /pgciltenders/Files/<guid>/ — verified live on 27 November 2026: the PDFs
+  // return 200 with content-type application/pdf and no login, and the bundles
+  // return real zips. Every tender page also carries an absolute link to a
+  // site-wide "Whistle Blower & Fraud Prevention Policy" PDF, which is not a
+  // tender document; requiring a relative /Files/ href excludes it.
+  //
+  // Both the single-PDF notices and the zip bundles get a url: the document
+  // proxy serves either, identifying the file by its own leading bytes.
+  const documents = [];
+  const seen = new Set();
+  $('a[href]').each((_, a) => {
+    const href = $(a).attr('href') ?? '';
+    if (!/\/Files\//i.test(href) || /^https?:\/\//i.test(href)) return;
+    let url;
+    try { url = new URL(href, `${root}/pgciltenders/u/`).toString(); } catch { return; }
+    const fromPath = decodeURIComponent(url.split('/').pop() ?? '');
+    const name = cleanText($(a).text()) ?? fromPath;
+    if (!fromPath || seen.has(url)) return;
+    seen.add(url);
+    documents.push({
+      name: /\.[a-z0-9]{2,4}$/i.test(name) ? name : fromPath,
+      type: /\.pdf$/i.test(fromPath) ? 'Tender Document' : 'Bid document bundle',
+      url,
+    });
+  });
+  if (documents.length) out.documents = documents;
+
   return out;
 }
 
@@ -192,7 +222,7 @@ export function createPowergridClient(opts = {}) {
         left -= 1;
         try {
           const detailHtml = await fetchHtml(row.detailUrl, { fetchImpl, userAgent, timeoutMs });
-          const detail = parsePowergridDetail(detailHtml);
+          const detail = parsePowergridDetail(detailHtml, { baseUrl: root });
           if (Object.keys(detail).length) {
             Object.assign(row, detail);
             detailed += 1;

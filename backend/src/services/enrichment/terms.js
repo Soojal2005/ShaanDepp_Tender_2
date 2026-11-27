@@ -48,6 +48,12 @@ const TERMS = {
     { label: 'MSE relaxation on experience and turnover', re: /MSE\s+Relaxation\s+for\s+Years\s+Of\s+Experience\s+and\s+Turnover/i, max: 40 },
     { label: 'Startup relaxation on experience and turnover', re: /Startup\s+Relaxation\s+for\s+Years\s+Of\s+Experience\s+and\s+Turnover/i, max: 40 },
     { label: 'Documents required from seller', re: /Document\s+required\s+from\s+seller/i, max: 240, stop: /\*\s*In\s+case/i },
+    { label: 'MSE purchase preference', re: /MSE\s+Purchase\s+Preference/i, max: 24, value: /^(Yes|No)/i },
+    { label: 'Make-in-India (MII) preference', re: /MII\s+(?:Compliance|Purchase\s+Preference)/i, max: 24, value: /^(Yes|No)/i },
+    // Only when a real percentage follows. The phrase also appears in GeM's
+    // boilerplate ("...Past Performance and Project / Past Experience etc. This
+    // has no relevance..."), which carries no value and must not be captured.
+    { label: 'Past performance required', re: /Past\s+Performance/i, max: 20, value: /^(\d{1,3}\s*%)/ },
   ],
   payment: [
     { label: 'Payment timelines', re: /Payment\s+Timelines?/i, max: 300 },
@@ -56,6 +62,9 @@ const TERMS = {
   delivery: [
     { label: 'Bid offer validity', re: /Bid\s+Offer\s+Validity\s*(?:\([^)]*\))?/i, max: 30 },
     { label: 'Geographical presence required', re: /Name\s+of\s+states\/\s*UT\s+for\s+geographical\s+presence\s+is\s+required/i, max: 80 },
+    { label: 'Bid type', re: /Type\s+of\s+Bid/i, max: 30, value: /^((?:Single|Two)\s+Packet\s+Bid)/i },
+    { label: 'Evaluation method', re: /Evaluation\s+Method/i, max: 60 },
+    { label: 'Time for technical clarifications', re: /Time\s+allowed\s+for\s+Technical\s+Clarifications(?:\s+during\s+technical\s+evaluation)?/i, max: 24 },
     // Deliberately NOT extracted: "Delivery Days". It is the last column header
     // of the consignee table, not a label with its own value — the number that
     // follows it in the text layer is the first data row's serial number. A
@@ -67,7 +76,9 @@ const TERMS = {
   penalty: [
     { label: 'Performance guarantee (ePBG)', re: /ePBG\s+Percentage\s*\(\s*%\s*\)/i, max: 20, value: /^(\d{1,3}(?:\.\d+)?)\b/, unit: '% of contract value' },
     { label: 'ePBG duration', re: /Duration\s+of\s+ePBG\s+required\s*\(\s*months?\s*\)\.?/i, max: 20, value: /^(\d{1,3})\b/, unit: 'months' },
-    { label: 'ePBG advisory bank', re: /Advisory\s+Bank/i, max: 60 },
+    { label: 'ePBG advisory bank', re: /Advisory\s+Bank/i, max: 60, stop: /Schedule\s*\d/i },
+    { label: 'Arbitration clause', re: /Arbitration\s+Clause/i, max: 24, value: /^(Yes|No)/i },
+    { label: 'Mediation clause', re: /Mediation\s+Clause/i, max: 24, value: /^(Yes|No)/i },
   ],
 };
 
@@ -93,7 +104,7 @@ function valueAfter(text, from, max, stop) {
   }
   // Collapse the newlines a PDF table leaves behind, then drop the separator
   // characters that sit between a label and its value.
-  const value = (cleanText(raw) ?? '').replace(/^[\s:=.\-|]+/, '').replace(/[\s'"|:;,.\-/]+$/, '').trim();
+  const value = (cleanText(raw) ?? '').replace(/^[\s:=.\-|]+/, '').replace(/[\s'"|:;,.\-/?!*+=~`^&]+$/, '').trim();
   return { value, cut };
 }
 

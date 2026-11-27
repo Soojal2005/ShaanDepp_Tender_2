@@ -97,6 +97,44 @@ describe('GeM bid-document terms extraction', () => {
     assert.match(t.delivery, /Bid offer validity: 120 \(Days\)/);
   });
 
+  it('reads the wider process and preference fields a GeM bid publishes', () => {
+    const bid = [
+      'MSE खरीद /MSE Purchase Preference Yes',
+      'मेक इन /MII Compliance Yes',
+      'अतीत /Past Performance 20 % का',
+      'बिड /Type of Bid Two Packet Bid 5',
+      'मूल्यांकन /Evaluation Method Item wise evaluation समय',
+      'समय /Time allowed for Technical Clarifications during technical evaluation 3 Days',
+      'म]यस्थता /Arbitration Clause No सुलह',
+      'सुलह /Mediation Clause No क्लॉज',
+      'Bid Number : GEM/2026/B/5550001',
+    ].join(' ');
+    const t = extractTenderTerms(bid);
+    assert.match(t.eligibility, /MSE purchase preference: Yes/);
+    assert.match(t.eligibility, /Make-in-India \(MII\) preference: Yes/);
+    assert.match(t.eligibility, /Past performance required: 20 %/);
+    // A page marker trailing the value must not be swallowed.
+    assert.match(t.delivery, /Bid type: Two Packet Bid$/m);
+    assert.match(t.delivery, /Evaluation method: Item wise evaluation/);
+    assert.match(t.delivery, /Time for technical clarifications: 3 Days/);
+    assert.match(t.penalty, /Arbitration clause: No/);
+    assert.match(t.penalty, /Mediation clause: No/);
+  });
+
+  it('ignores the Past Performance boilerplate that carries no figure', () => {
+    // This sentence appears in every GeM bid document and means nothing.
+    const boilerplate = 'Estimated Bid Value indicated above is being declared solely for the purpose of '
+      + 'guidance on EMD amount and for determining the Eligibility Criteria related to Turn Over, '
+      + 'Past Performance and Project / Past Experience etc. Bid Number : GEM/2026/B/5550002';
+    const t = extractTenderTerms(boilerplate);
+    assert.doesNotMatch(t.eligibility ?? '', /Past performance/i);
+  });
+
+  it('refuses a page marker as a yes/no answer', () => {
+    const t = extractTenderTerms('/MII Compliance 2 / 6 Bid Number : GEM/2026/B/5550003');
+    assert.doesNotMatch(t.eligibility ?? '', /Make-in-India/);
+  });
+
   it('returns all-null for a document that publishes none of these fields', () => {
     const plain = 'Notice Inviting Tender. Sealed quotations are invited for repair of the office roof. Last date 20-12-2026.';
     const t = extractTenderTerms(plain);

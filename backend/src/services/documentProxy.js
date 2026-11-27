@@ -22,6 +22,26 @@ const MAX_REDIRECTS = 4;
 const MAX_CONCURRENT = 10; // protect the (small) instance from a burst of downloads
 const PDF_MAGIC = Buffer.from('%PDF');
 
+// The file kinds we are willing to stream, each identified by its OWN leading
+// bytes rather than by the content-type the source claims. The zip entry matters
+// because several portals publish the bid documents as a bundle rather than a
+// single PDF — POWERGRID serves Volume-I/II/III.zip and Bidding_Doc.zip publicly,
+// and refusing them would mean listing a document we could have delivered.
+// Anything whose signature is not here is refused, so a redirect to an error
+// page or a surprise executable cannot be passed through to a subscriber.
+const SIGNATURES = [
+  { magic: PDF_MAGIC, contentType: 'application/pdf', ext: 'pdf' },
+  { magic: Buffer.from([0x50, 0x4b, 0x03, 0x04]), contentType: 'application/zip', ext: 'zip' },
+  { magic: Buffer.from([0xd0, 0xcf, 0x11, 0xe0]), contentType: 'application/vnd.ms-excel', ext: 'xls' },
+];
+const MAX_MAGIC = Math.max(...SIGNATURES.map((s) => s.magic.length));
+
+/** Give the download the extension its bytes actually warrant. */
+function withExtension(name, ext) {
+  const base = String(name || 'tender-document').replace(/\.(pdf|zip|xlsx?|docx?|rar)$/i, '');
+  return `${base}.${ext}`;
+}
+
 let inFlight = 0;
 
 const badGateway = (message = 'The source document could not be retrieved.') => new HttpError(502, message, { code: 'bad_gateway' });
@@ -123,12 +143,13 @@ export async function proxyDocument(rawUrl, res, { fileName }) {
     if (Number.isFinite(declared) && declared > MAX_PROXY_BYTES) throw badGateway('The document exceeds the maximum download size.');
 
     const reader = upstream.body.getReader();
-    const head = await readAtLeast(reader, PDF_MAGIC.length);
+    const head = await readAtLeast(reader, MAX_MAGIC);
     if (!head.length) throw badGateway('The source returned an empty document.');
-    if (!head.subarray(0, PDF_MAGIC.length).equals(PDF_MAGIC)) throw badGateway('The source did not return a valid PDF.');
+    const signature = SIGNATURES.find((sig) => head.subarray(0, sig.magic.length).equals(sig.magic));
+    if (!signature) throw badGateway('The source did not return a document we can serve.');
 
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    res.setHeader('Content-Type', signature.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(withExtension(fileName, signature.ext))}`);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 

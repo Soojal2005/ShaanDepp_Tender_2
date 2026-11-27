@@ -10,6 +10,15 @@
  * Only tenders still present in the live closing-window listing can be served;
  * anything that has aged out raises DocumentUnavailableError so the caller can
  * tell the user to use the source portal.
+ *
+ * STATUS, 27 November 2026: this cannot currently work, and GEPNIC_SESSION_ENABLED
+ * should stay off. Fetching a document link with a live session's own cookies
+ * returns a page carrying a CAPTCHA image and input (and no password field and no
+ * DSC requirement — the files are free, the CAPTCHA is the only gate). Clicking
+ * the document here would land on that same CAPTCHA. This project does not solve
+ * CAPTCHAs, so the dossier lists each document and points the user at the portal
+ * instead. Leaving the code in place because the session/navigation plumbing is
+ * sound and would be reusable if the portal ever serves documents without one.
  */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';

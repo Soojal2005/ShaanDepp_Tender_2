@@ -73,14 +73,20 @@ export function normalizeCpppTender(dto) {
 
   const deadline = toCpppDate(dto.closingDate);
   const emd = toMoney(dto.emdAmount);
+  // Documents are kept even when they carry no url. On the GePNIC network the
+  // file itself needs a bidder login and a DSC, but the portal publishes the
+  // name, kind and size, and showing that is far better than telling the user
+  // nothing was listed. A null url is exactly what makes the dossier present
+  // them as listed-on-the-portal rather than offering a download.
   const documents = (Array.isArray(dto.documents) ? dto.documents : [])
     .map((d) => ({
       name: cleanText(d.name) ?? 'Tender document',
       type: cleanText(d.type) ?? 'Tender Document',
       externalId: cleanText(d.externalId),
+      sizeLabel: cleanText(d.sizeLabel),
       url: /^https?:\/\//i.test(d.url ?? '') ? d.url : null,
     }))
-    .filter((d) => d.url);
+    .filter((d) => d.name);
 
   const city = cleanText(dto.location);
 
@@ -117,6 +123,9 @@ function termsFrom(dto) {
     eligibilitySummary: lines([
       ['Pre-qualification', dto.preQualification],
       ['Tenderer class', dto.tendererClass],
+      // What the bidder actually has to put in each envelope. The portal
+      // publishes this as its "Covers Information" table.
+      ['Documents to submit', coverList(dto.covers)],
     ]),
     paymentTerms: lines([
       ['Payment mode', dto.paymentMode],
@@ -128,6 +137,7 @@ function termsFrom(dto) {
       ['EMD payable to', dto.emdPayableTo],
       ['EMD payable at', dto.emdPayableAt],
       ['EMD exemption allowed', dto.emdExemption],
+      ['Accepted payment instruments', joinList(dto.paymentInstruments)],
     ]),
     deliveryTerms: lines([
       ['Period of work (days)', dto.periodOfWork],
@@ -135,6 +145,11 @@ function termsFrom(dto) {
       ['Form of contract', dto.formOfContract],
       ['Contract type', dto.contractType],
       ['Bid opening place', dto.bidOpeningPlace],
+      ['Document download / sale window', dateRange(dto.docSaleStart, dto.docSaleEnd)],
+      ['Clarification window', dateRange(dto.clarificationStart, dto.clarificationEnd)],
+      ['Bid submission opens', dto.bidSubmissionStart],
+      ['Number of covers', dto.noOfCovers],
+      ['Bid withdrawal allowed', dto.withdrawalAllowed],
     ]),
     penaltyTerms: null,
   };
@@ -169,4 +184,37 @@ function baseRecord(dto, { sourceId, title, deadline, emd, documents, city }) {
     boqText: null,
     documents,
   };
+}
+
+/** "1. Fee/PreQual/Technical: EMD" style list of what each cover must contain. */
+function coverList(covers) {
+  if (!Array.isArray(covers) || !covers.length) return null;
+  const seen = new Set();
+  const parts = [];
+  for (const c of covers) {
+    const requirement = cleanText(c?.requirement);
+    if (!requirement || seen.has(requirement)) continue;
+    seen.add(requirement);
+    const type = cleanText(c?.coverType);
+    parts.push(type ? `${requirement} (${type})` : requirement);
+  }
+  return parts.length ? parts.join('; ') : null;
+}
+
+/** A short comma list from an array of strings, or null. */
+function joinList(values) {
+  if (!Array.isArray(values)) return null;
+  const kept = values.map((v) => cleanText(v)).filter(Boolean);
+  return kept.length ? kept.join(', ') : null;
+}
+
+/** "21-Nov-2026 09:00 AM to 27-Nov-2026 04:00 PM", or whichever end is known. */
+function dateRange(from, to) {
+  const a = cleanText(from);
+  const b = cleanText(to);
+  const real = (v) => v && !/^(na|n\/a|nil|none)$/i.test(v);
+  if (real(a) && real(b)) return `${a} to ${b}`;
+  if (real(a)) return `from ${a}`;
+  if (real(b)) return `until ${b}`;
+  return null;
 }

@@ -66,6 +66,44 @@ test('streams a portal PDF through our endpoint as an attachment', async () => {
   }
 });
 
+test('streams a zip bid-document bundle, naming it by its real bytes', async () => {
+  // POWERGRID publishes most tender documents as Volume-I/II/III.zip rather than
+  // a single PDF. Refusing those would mean listing a document we could deliver.
+  const ctx = await makeContext();
+  const zip = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('fake zip payload')]);
+  const restore = stubFetch(() => new Response(zip, { headers: { 'content-type': 'application/x-zip-compressed' } }));
+  try {
+    const tenderId = await insertTender(ctx.db);
+    const docId = await addDoc(ctx.db, tenderId, 'https://apps.powergrid.in/pgciltenders/Files/abc/Volume-I.zip');
+    const client = await signIn(ctx.app, ADMIN);
+    const res = await client.get(`/tenders/${tenderId}/documents/${docId}/file`).buffer();
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['content-type'], 'application/zip');
+    // The route asks for a .pdf name; the bytes say zip, and the bytes win.
+    assert.match(decodeURIComponent(res.headers['content-disposition']), /\.zip/);
+    assert.doesNotMatch(decodeURIComponent(res.headers['content-disposition']), /\.pdf/);
+  } finally {
+    restore();
+    await ctx.close();
+  }
+});
+
+test('refuses a file whose signature is not one we serve', async () => {
+  const ctx = await makeContext();
+  // An ELF binary: plausible content-type, bytes we will not pass to a subscriber.
+  const restore = stubFetch(() => new Response(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]), { headers: { 'content-type': 'application/pdf' } }));
+  try {
+    const tenderId = await insertTender(ctx.db);
+    const docId = await addDoc(ctx.db, tenderId, 'https://eprocure.gov.in/eprocure/app?download=9');
+    const client = await signIn(ctx.app, ADMIN);
+    const res = await client.get(`/tenders/${tenderId}/documents/${docId}/file`).buffer();
+    assert.equal(res.status, 502);
+  } finally {
+    restore();
+    await ctx.close();
+  }
+});
+
 test('rejects a source that returns a web page instead of a PDF', async () => {
   const ctx = await makeContext();
   const restore = stubFetch(() => new Response('<html><body>Session expired</body></html>', { headers: { 'content-type': 'text/html' } }));

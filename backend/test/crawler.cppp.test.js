@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { applyTenderDetail, parseDetailPage, parseListPage, createCpppClient } from '../src/services/ingestion/sources/cppp/cppp.js';
+import { applyTenderDetail, parseDetailPage, parseDetailTables, parseListPage, createCpppClient } from '../src/services/ingestion/sources/cppp/cppp.js';
 import { normalizeCpppTender, toCpppDate } from '../src/services/ingestion/sources/cppp/normalize.js';
 import { runIngestion } from '../src/services/ingestion/runner.js';
 import { SourceError } from '../src/services/ingestion/tenderbook.js';
@@ -157,7 +157,11 @@ describe('CPPP detail merge (fields + source link)', () => {
     assert.equal(row.emdAmount, '2,50,000');
     assert.equal(row.category, 'Works');
     assert.equal(row.tenderType, 'Open Tender');
-    assert.equal(row.documents, undefined, 'GePNIC documents are login-gated, so none are stored');
+    // Documents ARE recorded now — the portal publishes their names, kinds and
+    // sizes even though the files need a bidder login. What must never appear is
+    // a session-scoped url masquerading as a download.
+    assert.equal(row.documents.length, 1);
+    assert.equal(row.documents[0].name, 'NIT.pdf');
     assert.equal(row.detailUrl, LISTING_URL, 'a durable source link is set');
   });
 
@@ -170,7 +174,7 @@ describe('CPPP detail merge (fields + source link)', () => {
     assert.equal(record.emdAmount, 250_000);
     assert.equal(record.category, 'Works');
     assert.equal(record.sourceUrl, LISTING_URL);
-    assert.equal(record.hasDocuments, false, 'no downloadable documents are stored for GePNIC');
+    assert.equal(record.hasDocuments, true, 'the portal listed a document, so say so');
   });
 });
 
@@ -527,5 +531,91 @@ describe('GePNIC detail page: fee shadowing and public terms', () => {
     assert.equal(record.eligibilitySummary, null);
     assert.equal(record.paymentTerms, null);
     assert.equal(record.deliveryTerms, null);
+  });
+});
+
+// The tables a GePNIC detail page carries, copied from the live structure
+// (eprocure.gov.in, 27 November 2026). Three things matter here:
+//   - the covers table's document-type cell is a bare extension (".pdf"), which
+//     must not be mistaken for a file name;
+//   - the file rows begin with a serial number, which must not be mistaken for
+//     the size (that bug made every document read "1 KB");
+//   - sizes run to five digits ("14209.98"), so a comma-grouped-only pattern is
+//     not enough.
+const TABLES_HTML = `
+<table>
+  <tr><td>Covers Information, No. Of Covers - 2</td></tr>
+  <tr><td>Cover No</td><td>Cover Type</td><td>Description</td><td>Document Type</td></tr>
+  <tr><td>1</td><td>Fee/PreQual/Technical</td><td>EMD</td><td>.pdf</td></tr>
+  <tr><td></td><td></td><td>Documents in proof of eligibility as per tender notice</td><td>.pdf</td></tr>
+  <tr><td>2</td><td>Finance</td><td>Price bid BoQ</td><td>.xls</td></tr>
+</table>
+<table>
+  <tr><td>Payment Instruments</td></tr>
+  <tr><td>S.No</td><td>Instrument Type</td></tr>
+  <tr><td>1</td><td>Direct Credit</td></tr>
+  <tr><td>2</td><td>Demand Draft</td></tr>
+  <tr><td>3</td><td>Bank Guarantee</td></tr>
+</table>
+<table>
+  <tr><td>NIT Document</td></tr>
+  <tr><td>S.No</td><td>Document Name</td><td>Description</td><td>Document Size (in KB)</td></tr>
+  <tr><td>1</td><td>Tendernotice_1.pdf</td><td>Tender Notice</td><td>14209.98</td></tr>
+</table>
+<table>
+  <tr><td>Work Item Documents</td></tr>
+  <tr><td>S.No</td><td>Document Type</td><td>Document Name</td><td>Description</td><td>Document Size (in KB)</td></tr>
+  <tr><td>1</td><td>BOQ</td><td>BOQ_982768.xls</td><td>Price Bid BoQ</td><td>328.50</td></tr>
+</table>`;
+
+describe('GePNIC detail page: documents, covers and payment instruments', () => {
+  it('reads each listed file with its name, kind and size', () => {
+    const { documents } = parseDetailTables(TABLES_HTML);
+    const byName = Object.fromEntries(documents.map((d) => [d.name, d]));
+    assert.deepEqual(Object.keys(byName).sort(), ['BOQ_982768.xls', 'Tendernotice_1.pdf']);
+    assert.equal(byName['Tendernotice_1.pdf'].sizeLabel, '14209.98 KB', 'a five-digit size must parse');
+    assert.equal(byName['Tendernotice_1.pdf'].type, 'Tender Notice');
+    assert.equal(byName['BOQ_982768.xls'].sizeLabel, '328.50 KB');
+  });
+
+  it('never mistakes the serial number for the file size', () => {
+    const { documents } = parseDetailTables(TABLES_HTML);
+    for (const d of documents) assert.notEqual(d.sizeLabel, '1 KB');
+  });
+
+  it('never treats a bare extension in the covers table as a document', () => {
+    const { documents } = parseDetailTables(TABLES_HTML);
+    assert.ok(!documents.some((d) => /^\.(pdf|xls)$/i.test(d.name)), `got ${JSON.stringify(documents.map((d) => d.name))}`);
+  });
+
+  it('reads the cover structure, including a continuation row', () => {
+    const { covers } = parseDetailTables(TABLES_HTML);
+    const requirements = covers.map((c) => c.requirement);
+    assert.ok(requirements.includes('EMD'));
+    assert.ok(requirements.includes('Documents in proof of eligibility as per tender notice'));
+    assert.ok(requirements.includes('Price bid BoQ'));
+  });
+
+  it('reads the accepted payment instruments', () => {
+    const { paymentInstruments } = parseDetailTables(TABLES_HTML);
+    assert.deepEqual(paymentInstruments, ['Direct Credit', 'Demand Draft', 'Bank Guarantee']);
+  });
+
+  it('stores the documents with no url, so the dossier offers no dead download', () => {
+    const row = applyTenderDetail({ tenderId: 'T1', title: 'T', closingDate: '28-Dec-2026 04:00 PM' }, TABLES_HTML);
+    const { record } = normalizeCpppTender(row);
+    assert.equal(record.hasDocuments, true, 'the portal did list documents');
+    assert.equal(record.documents.length, 2);
+    for (const d of record.documents) {
+      assert.equal(d.url, null, 'GePNIC files need a bidder login, so there is no url to offer');
+      assert.ok(d.name);
+    }
+    assert.match(record.eligibilitySummary, /Documents to submit: EMD \(Fee\/PreQual\/Technical\)/);
+    assert.match(record.paymentTerms, /Accepted payment instruments: Direct Credit, Demand Draft, Bank Guarantee/);
+  });
+
+  it('returns empty structures for a page with none of these tables', () => {
+    assert.deepEqual(parseDetailTables('<html><body><p>nothing</p></body></html>'),
+      { documents: [], covers: [], paymentInstruments: [] });
   });
 });

@@ -60,10 +60,10 @@ Each target was **investigated against the live site on 21 Nov 2026** (raw-HTML 
 | Dates, department, title, type | Listing row | ✅ captured |
 | Estimated value, EMD, fee, category, source link | **Public detail page** | ✅ now captured (Phase A detail-capture on) |
 | Money fields still NULL after detail | NIT PDF text | 🟡 `ENRICH_*` pipeline exists (off). **Works only where the PDF is public** — GePNIC NIT PDFs are login/DSC-gated, so enrichment helps mainly non-GePNIC adapters. Pilot per-provider. |
-| **Documents (NIT/BOQ files)** | Portal download | ⛔ GePNIC: **login + DSC gated** — not public. Stays undisclosed. |
+| **Documents (NIT/BOQ files)** | Portal download | ⚠️ GePNIC: **public but CAPTCHA-gated** (re-tested 27 Nov 2026 — no login, no DSC). We list name/kind/size and point the user at the portal; we do not solve the CAPTCHA. |
 | **Eligibility / payment / delivery / penalty / BOQ** | Inside the NIT PDF only | ⛔ GePNIC: unreachable publicly (PDF gated). Shows "Not Disclosed by Department". |
 
-**This is the honest ceiling:** for the GePNIC network we deliver complete *discovery + qualification metadata*, but the bid-document files and the terms that live only inside them require a registered-bidder session the user performs themselves. Not a gap to "fix" — a boundary to state.
+**This is the honest ceiling:** for the GePNIC network we deliver complete *discovery + qualification metadata*, but the bid-document files sit behind a CAPTCHA. They are free — any visitor can take them without an account — so the boundary is ours by policy (we do not solve CAPTCHAs), not the department's by restriction. We therefore list every document and send the user to the portal to collect it.
 
 **Placeholder accuracy (follow-up decision):** the label "Not Disclosed **by Department**" asserts the department withheld it. After Phase A, most blanks that were really *capture gaps* are filled, so the remaining blanks are far more likely to be genuine non-disclosure — making the label truthful. Optional: for the still-unfetchable (gated) cases, a neutral "Rate not published" avoids over-attributing to the department. **No user-facing copy changed without sign-off.**
 
@@ -165,3 +165,90 @@ is entirely the source's.
 3. **Watch one real crawl run** after the `CRAWLER_MAX_DETAILS` raise and confirm
    the run still finishes inside its interval before raising it again.
 4. **BPCL full archive** behind the encrypted search (56 tenders — low value).
+
+---
+
+## Deep extraction pass — GeM and GePNIC, 27 November 2026
+
+Both portals were walked field by field against live pages to find everything
+public that we were not reading. What follows is what the pages actually carry,
+verified, not what the templates suggest.
+
+### GePNIC: the detail page we already download
+
+Already captured before this pass: tender id, reference, organisation chain,
+type, form of contract, category, work description, estimated value, EMD, fee,
+publish / closing / opening / pre-bid dates, location, pincode, state.
+
+**Added in this pass**, all from the same page fetch, no extra requests:
+
+| Field group | What it gives a bidder |
+|---|---|
+| Pre-qualification, tenderer class | whether they can bid at all |
+| **Document list** (NIT / work-item / pre-bid files) | real file names, kinds and sizes, e.g. `Tendernotice_1.pdf · Tender Notice · 1629.95 KB` |
+| **Covers information** | exactly which documents go in which envelope — the "what do I have to prepare" answer |
+| **Payment instruments** | how the EMD and fee may be paid (Direct Credit, Demand Draft, FDR, Bank Guarantee, NEFT…) |
+| Fee / EMD payable-to and payable-at, exemptions, EMD type and percentage | where and how to pay |
+| Period of work, bid validity, bid opening place, contract type | timeline and logistics |
+| Document download / sale window, clarification window, bid submission opens | the dates that decide whether a bidder can still act |
+| Number of covers, withdrawal allowed, sub-category | process detail |
+
+**On the files themselves — a correction worth reading.** The long-standing note
+in this repo said GePNIC documents need "a registered-bidder login + DSC". That
+is **wrong**, and it was wrong in the code comments, the user-facing document
+note and the privacy policy until 27 November 2026.
+
+Tested properly by fetching each document link with the browsing session's own
+cookies and inspecting the reply:
+
+| Link | Reply |
+|---|---|
+| "Download as zip file" | HTML carrying a **captcha image and captcha input**, and **no password field and no DSC requirement** |
+| the 400x250 popups | a "Document Digital Signature" information panel (who signed the file, when) — not a download and not a login. This is almost certainly what led to the original "DSC required" conclusion. |
+
+So the bid documents are **free to any visitor, with no account** — the portal
+simply asks for a verification code first. The limit is therefore **ours by
+policy**: this project does not solve CAPTCHAs (see Guardrails), so we do not
+fetch the file on the user's behalf. Documents are stored **without a url**, the
+dossier lists what exists and sends the user to the portal, and the wording now
+says the files are free there rather than implying the user must be a registered
+bidder. That is both true and more useful: it tells a bidder the document costs
+them nothing but a few seconds.
+
+`services/gepnic/download.js` (on-demand server-side fetching, behind
+`GEPNIC_SESSION_ENABLED`, off) cannot work for the same reason and should stay
+off until someone decides how to handle the CAPTCHA honestly.
+
+A url IS still attached when the anchor is a genuine file link, which the CPPP
+ePublishing app does serve (`?download=NIT.pdf&type=Download`). Session-scoped
+links are refused by pattern, so a download button never appears unless it can
+actually work.
+
+### GeM: the public bid PDF
+
+Already captured: estimated bid value, EMD, turnover, past experience,
+MSE/startup relaxation, documents required from seller, bid validity,
+geographical presence, ePBG percentage / duration / advisory bank.
+
+**Added in this pass:** MSE purchase preference, Make-in-India (MII) preference,
+past-performance requirement (only when a real percentage follows — the same
+phrase appears in boilerplate that means nothing), bid type (single vs two
+packet), evaluation method, time allowed for technical clarifications,
+arbitration clause, mediation clause.
+
+Live result: **13 to 18 term fields per bid**, up from zero before today.
+
+### Deliberate exclusions, and why
+
+- **GeM "Delivery Days"** — it is the last column header of the consignee table,
+  and the number following it in the text layer is the first row's serial. A live
+  goods bid read `Delivery Days 1 <consignee> ... 150 60`, where the real
+  delivery period was 60. Telling a bidder the wrong deadline is worse than
+  telling them nothing.
+- **GeM estimated value from "Total Value"** — not used; it is a line-item total,
+  not the bid estimate.
+- **GePNIC `Tender Value` when it reads `NA`** — verified live on three tenders:
+  the department types `NA` into the field. The EMD and fee parse correctly off
+  the same page, so this is non-disclosure, not a parsing gap. Open tenders carry
+  a value 83% of the time, Limited 29%, Single 9% — it tracks the procurement
+  method.

@@ -181,11 +181,40 @@ export default function TenderDrawer({ tenderId, onClose, onWatchChange }) {
                   <ul className="doc-list">
                     {tender.documents.map((d) => (
                       <li key={d.id}>
-                        <span>{d.name}{d.type && <span className="cell-sub"> · {d.type}</span>}</span>
-                        {d.downloadable && <a href={api.url(`/tenders/${tender.id}/documents/${d.id}/file`)} download>{t('common.download')}</a>}
+                        <span>
+                          {d.name}
+                          {d.type && <span className="cell-sub"> · {d.type}</span>}
+                          {d.sizeLabel && <span className="cell-sub"> · {d.sizeLabel}</span>}
+                        </span>
+                        {d.downloadable
+                          ? <a href={api.url(`/tenders/${tender.id}/documents/${d.id}/file`)} download>{t('common.download')}</a>
+                          : <span className="cell-sub">{t('tender.onPortalOnly')}</span>}
                       </li>
                     ))}
                   </ul>
+                )}
+                {/* Where a file has no download of ours, say exactly how to get
+                    it. GePNIC has no per-tender URL, so the portal link lands on
+                    its tender list and the user needs the tender id to find it —
+                    which makes copying that id the one step worth automating. */}
+                {tender.documents.some((d) => !d.downloadable) && tender.tenderId && (
+                  <div className="note" style={{ marginTop: 12 }}>
+                    <div>
+                      <p style={{ margin: 0 }}>{t('tender.howToGetDocs')}</p>
+                      <p style={{ margin: '6px 0 0' }}>
+                        <code>{tender.tenderId}</code>{' '}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => navigator.clipboard?.writeText(tender.tenderId)
+                            .then(() => toast.success(t('tender.idCopied')))
+                            .catch(() => toast.error(t('common.error')))}
+                        >
+                          <ClipboardCheck size={13} />{t('tender.copyId')}
+                        </Button>
+                      </p>
+                    </div>
+                  </div>
                 )}
                 <p className="cell-sub" style={{ marginTop: 12 }}>{t('tender.docNote')}</p>
               </div>
