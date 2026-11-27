@@ -164,3 +164,63 @@ test('boqTextFrom makes one searchable line and nothing from nothing', () => {
     '1 Earthwork 120.5 cum | RCC M25 45 cum'
   );
 });
+
+// --- a schedule of quantities printed inside the document -------------------
+// A BOQ table loses its structure in a PDF text layer; what survives is a run
+// of lines reading "serial, description, unit, quantity, rate". Reading those
+// is only safe with guards, because a wrong quantity in front of a bidder is
+// worse than an empty tab.
+import { extractScheduleBoq } from '../src/services/enrichment/boq.js';
+
+const SCHEDULE = `
+SCHEDULE OF QUANTITIES
+1 Earthwork in excavation for foundations cum 120.50 250.00 30125.00
+2 PCC 1:4:8 with 40mm graded aggregate cum 18.00 4500.00 81000.00
+3 Supply and laying of DI pipes K-9 class rmt 300 1250.50 375150.00
+4 Providing and fixing MS railing kg 850 95.00 80750.00
+Total 567025.00
+`;
+
+test('reads a schedule of quantities out of the document text', () => {
+  const boq = extractScheduleBoq(SCHEDULE);
+  assert.equal(boq.items.length, 4);
+  assert.equal(boq.items[0].name, 'Earthwork in excavation for foundations');
+  assert.equal(boq.items[0].unit, 'cum');
+  assert.equal(boq.items[0].quantity, 120.5);
+  assert.equal(boq.items[0].rate, 250);
+  assert.equal(boq.items[2].unit, 'rmt');
+  assert.equal(boq.items[2].quantity, 300);
+  assert.match(boq.text, /Earthwork in excavation/);
+});
+
+test('needs a run of numbered rows, so stray lines cannot become a BOQ', () => {
+  // One plausible line in a 200-page document is noise, not a schedule.
+  const stray = 'The contractor shall supply 1 water tanker nos 5 2500.00 as directed.';
+  assert.deepEqual(extractScheduleBoq(stray).items, []);
+  // Two is still not a schedule.
+  assert.deepEqual(extractScheduleBoq('1 Cement bag 50 400.00\n2 Sand cum 10 1200.00').items, []);
+});
+
+test('requires a real unit of measure, not any short word', () => {
+  const notUnits = `
+1 Payment shall be made within and days 30 100.00
+2 The bidder must submit the form in duplicate 2 200.00
+3 Works executed shall be measured jointly 5 300.00
+`;
+  assert.deepEqual(extractScheduleBoq(notUnits).items, []);
+});
+
+test('ignores a row whose description is mostly digits', () => {
+  const digits = `
+1 2026-27/NIT/118/2026 nos 5 100.00
+2 2026-27/NIT/119/2026 nos 6 100.00
+3 2026-27/NIT/120/2026 nos 7 100.00
+`;
+  assert.deepEqual(extractScheduleBoq(digits).items, []);
+});
+
+test('ignores empty and non-string input', () => {
+  for (const bad of ['', null, undefined, 3]) {
+    assert.deepEqual(extractScheduleBoq(bad), { items: [], text: null });
+  }
+});

@@ -104,3 +104,58 @@ export async function storeCorrigendaByRef(q, providerId, entries) {
   }
   return totals;
 }
+
+/**
+ * A corrigendum the tender's own document list reveals.
+ *
+ * Some portals never publish a corrigendum record but do attach the amendment
+ * as a file: "corrigendum3766.pdf", "BidderSBDamendment.pdf",
+ * "Technicalbid_Kalwarroad_Revised.pdf". The file's existence is the
+ * department's own statement that the tender was amended, so it is captured as
+ * one — with the file attached when we can serve it, and no issue date or
+ * number, because the name carries neither.
+ *
+ * Deliberately narrow. "Revised" and "amendment" appear in plenty of ordinary
+ * tender-document names, so a match must look like an amendment NOTICE rather
+ * than merely contain the word: a standard bid document called
+ * "SBDworksAmended.pdf" is the amended document itself, not a corrigendum
+ * notice, and is left alone.
+ *
+ * @param {{name?:string, doc_type?:string, type?:string, url?:string|null}} doc
+ * @returns {{subject:string, documents:Array}|null}
+ */
+export function corrigendumFromDocument(doc) {
+  const name = cleanText(doc?.name) ?? '';
+  const type = cleanText(doc?.doc_type ?? doc?.type) ?? '';
+  if (!name) return null;
+
+  // "corrigendum3766.pdf" -> "Corrigendum 3766"; the extension and the
+  // separators are noise, not part of what the department called it. This runs
+  // BEFORE the test, because a file name's own punctuation otherwise hides the
+  // word: in "Aggrement_Corrigendum.pdf" the underscore is a word character, so
+  // there is no word boundary in front of "Corrigendum" to match against.
+  const readable = name
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .replace(/[_+]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([A-Za-z])(\d)/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // An amendment notice names itself one. Anchored only at the START of the
+  // word, since portals run the number straight on to it ("corrigendum3766").
+  const isNotice = /\bcorrigend(?:um|a)|\baddend(?:um|a)|extension\s+of\s+(?:bid|due|last)\s+date|date\s+extension/i
+    .test(`${readable} ${type}`);
+  if (!isNotice) return null;
+
+  // When it is the portal's document TYPE that says "Corrigendum" and the file
+  // is called something ordinary, the type has to lead -- otherwise the tender
+  // would list an amendment whose subject reads "Notice".
+  const selfNaming = /\bcorrigend(?:um|a)|\baddend(?:um|a)/i.test(readable);
+  const subject = selfNaming || !type ? readable : `${type}: ${readable}`;
+
+  return {
+    subject: (subject.charAt(0).toUpperCase() + subject.slice(1)).slice(0, 500),
+    documents: doc.url ? [{ name, url: doc.url }] : [],
+  };
+}

@@ -14,7 +14,7 @@ import { after, before, describe, it } from 'node:test';
 import { parseCorrigendumList } from '../src/services/ingestion/sources/cppp/cppp.js';
 import { normalizeCorrigendum, normalizeCpppTender } from '../src/services/ingestion/sources/cppp/normalize.js';
 import { parsePowergridListing, parsePowergridCorrigendumDetail } from '../src/services/ingestion/sources/powergrid/powergrid.js';
-import { storeCorrigendaByRef, upsertCorrigendum } from '../src/services/ingestion/corrigenda.js';
+import { corrigendumFromDocument, storeCorrigendaByRef, upsertCorrigendum } from '../src/services/ingestion/corrigenda.js';
 import { SYSTEM, makeContext } from './helpers.js';
 
 // The GePNIC home-page block, including the wrapper row that repeats every
@@ -230,5 +230,48 @@ describe('storing corrigenda', () => {
     await ctx.db.withContext(SYSTEM, (q) => q.query(
       "UPDATE tenders SET title = 'Road work (re-crawled)' WHERE id = $1", [id]));
     assert.equal((await listOf(id)).length, 1);
+  });
+});
+
+// Some portals never publish a corrigendum record but DO attach the amendment
+// as a file. The file's existence is the department's own statement that the
+// tender was amended, so it is captured as one.
+describe('corrigenda found in the tender document list', () => {
+  it('reads an amendment notice the portal published only as a file', () => {
+    const c = corrigendumFromDocument({ name: 'corrigendum3766.pdf', doc_type: 'Additional Documents', url: 'http://portal.test/c.pdf' });
+    assert.equal(c.subject, 'Corrigendum 3766');
+    assert.equal(c.documents.length, 1, 'the file is attached so it can be downloaded');
+  });
+
+  it('sees the word even when the file name hides it behind punctuation', () => {
+    // "_" is a word character, so there is no word boundary before
+    // "Corrigendum" here -- the separators are normalised first.
+    assert.equal(corrigendumFromDocument({ name: 'Aggrement_Corrigendum.pdf' }).subject, 'Aggrement Corrigendum');
+    assert.equal(corrigendumFromDocument({ name: 'addendum-1.pdf' }).subject, 'Addendum-1');
+  });
+
+  it('lets the portal document type lead when the file name is ordinary', () => {
+    const c = corrigendumFromDocument({ name: 'notice.pdf', doc_type: 'Corrigendum' });
+    assert.equal(c.subject, 'Corrigendum: notice');
+  });
+
+  it('is not fooled by an amended DOCUMENT, which is not an amendment notice', () => {
+    // These are real stored names. A standard bid document that has been
+    // amended, or a revised technical bid, is the document itself.
+    for (const name of ['SBDworksAmended.pdf', 'Technicalbid_Kalwarroad_Revised.pdf', 'NIT.pdf', 'BOQ_344823.xls']) {
+      assert.equal(corrigendumFromDocument({ name }), null, `${name} should not be a corrigendum`);
+    }
+  });
+
+  it('carries no file when the portal will not let us have one', () => {
+    // A GePNIC corrigendum file is behind the CAPTCHA, so the corrigendum is
+    // still recorded -- just without a download.
+    const c = corrigendumFromDocument({ name: 'corrigendum3766.pdf', url: null });
+    assert.deepEqual(c.documents, []);
+  });
+
+  it('ignores a document with no name', () => {
+    assert.equal(corrigendumFromDocument({}), null);
+    assert.equal(corrigendumFromDocument({ name: '   ' }), null);
   });
 });

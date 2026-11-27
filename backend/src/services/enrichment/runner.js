@@ -26,7 +26,10 @@ import { downloadPdf } from './fetch.js';
 import { extractPdfText } from './pdfText.js';
 import { extractTenderFields } from './fields.js';
 import { extractTenderTerms } from './terms.js';
-import { boqTextFrom, extractGemBoq, isBoqDocument, parseBoqSpreadsheet } from './boq.js';
+import { boqTextFrom, extractGemBoq, extractScheduleBoq, isBoqDocument, parseBoqSpreadsheet } from './boq.js';
+import { extractDocumentSections, isTenderSpecificDocument } from './sections.js';
+import { corrigendumFromDocument, upsertCorrigendum } from '../ingestion/corrigenda.js';
+import { normalizeCorrigendum } from '../ingestion/sources/cppp/normalize.js';
 import { assessFields } from './sanity.js';
 
 const SYSTEM = { scope: 'system' };
@@ -44,7 +47,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // v4: also fills the bill of quantities -- from the bid document's own item and
 // quantity, or from a BOQ spreadsheet where the portal releases the file. Every
 // tender processed at v3 or earlier has an empty BOQ tab and is worth revisiting.
-export const EXTRACTOR_VERSION = 4;
+// v5: also reads an ordinary tender document's own clause headings (so a state
+// NIT's eligibility and payment terms are read, not just GeM's labelled
+// template), a schedule of quantities printed inside the document, and an
+// amendment the portal published only as a file.
+export const EXTRACTOR_VERSION = 5;
 
 /**
  * Choose the document most likely to be the tender notice (NIT).
@@ -115,7 +122,9 @@ export async function runEnrichment(db, opts = {}) {
     extractText = extractPdfText,
     extractFields = extractTenderFields,
     extractTerms = extractTenderTerms,
+    extractSections = extractDocumentSections,
     extractBoq = extractGemBoq,
+    extractSchedule = extractScheduleBoq,
     parseBoqFile = parseBoqSpreadsheet,
     readStored = loadStored,
     assess = assessFields,
@@ -123,7 +132,7 @@ export async function runEnrichment(db, opts = {}) {
   } = opts;
 
   const candidates = await db.withContext(SYSTEM, (q) => q.many(CANDIDATES_SQL, [providerId, extractorVersion, maxDocs]));
-  const totals = { considered: candidates.length, downloaded: 0, fromStore: 0, boqFilled: 0, filled: 0, review: 0, noFields: 0, noText: 0, noDoc: 0, failed: 0, skipped: 0 };
+  const totals = { considered: candidates.length, downloaded: 0, fromStore: 0, boqFilled: 0, corrigendaFromDocs: 0, filled: 0, review: 0, noFields: 0, noText: 0, noDoc: 0, failed: 0, skipped: 0 };
 
   for (const t of candidates) {
     try {
@@ -154,7 +163,18 @@ export async function runEnrichment(db, opts = {}) {
       }
 
       const extracted = extractFields(text);
-      const terms = extractTerms(text);
+      // Labelled read first (GeM's fixed template), then the document's own
+      // headings. An ordinary state NIT has no label/value pairs to walk, so
+      // without the second pass its eligibility and payment clauses -- which
+      // are right there in the file we just downloaded -- go unread.
+      const labelled = extractTerms(text);
+      // ...but only from a document about THIS tender. A standing attachment
+      // (an Act, a standard bid document, a procurement manual) would put the
+      // same boilerplate on every tender that carries it.
+      const sections = labelled.matched || !isTenderSpecificDocument(doc)
+        ? { matched: 0 }
+        : extractSections(text);
+      const terms = labelled.matched ? labelled : sections;
 
       // The bill of quantities, when this tender has none yet. Two sources,
       // tried in order of certainty: the bid document's own item and quantity
@@ -163,6 +183,9 @@ export async function runEnrichment(db, opts = {}) {
       let boq = { items: [], text: null };
       if (t.boq_text == null) {
         boq = extractBoq(text);
+        // A schedule of quantities printed in the document itself, for the
+        // tenders whose BOQ is not a separate file.
+        if (!boq.items.length) boq = extractSchedule(text);
         if (!boq.items.length) {
           const sheet = docs.find((d) => isBoqDocument(d) && (d.url || d.stored));
           if (sheet) {
@@ -181,6 +204,18 @@ export async function runEnrichment(db, opts = {}) {
         await record(db, t.id, { status: 'no_fields', docUrl: doc.url, checksum: dl.checksum, extractorVersion, extracted: { ...extracted, terms } });
         totals.noFields++;
         continue;
+      }
+
+      // An amendment the portal published only as a file. Written here because
+      // this is the pass that already holds the tender's document list, and it
+      // is independent of whether the PDF yielded any fields.
+      for (const d of docs) {
+        const fromDoc = corrigendumFromDocument(d);
+        if (!fromDoc) continue;
+        const normalised = normalizeCorrigendum(fromDoc);
+        if (!normalised) continue;
+        await db.withContext(SYSTEM, (q) => upsertCorrigendum(q, t.id, normalised));
+        totals.corrigendaFromDocs += 1;
       }
 
       const { decisions, issues } = assess(extracted, { knownEstimatedValue: t.estimated_value });

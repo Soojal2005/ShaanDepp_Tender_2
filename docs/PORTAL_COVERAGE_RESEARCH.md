@@ -389,3 +389,61 @@ the moment new fields were added to the detail parsers.
 `penalty_terms` stays NULL on every GePNIC portal because the detail page
 publishes no penalty or liquidated-damages field at all; GeM's comes from the
 ePBG block. A blank there is honest.
+
+### Reading the three fields out of the documents themselves
+
+The portal *pages* often do not publish eligibility, a BOQ or a corrigendum
+while the tender's own *documents* do. Measured first, because it decides what
+is worth building — readable documents on open tenders, by provider:
+
+| Provider | Fetchable | Stored (relay) | Name only |
+|---|---|---|---|
+| gem | **46,188** | 4 | 0 |
+| tamilnadu | 147 | 0 | 427 |
+| kerala, haryana, mp, himachal, … (GePNIC) | **0** | 0 | ~2,000 |
+
+So GeM is the only provider whose documents can be read at scale today; every
+GePNIC document is a name behind the CAPTCHA until a user relays it. 44,065 open
+GeM tenders have no eligibility *and* a readable document — that is the
+enrichment queue, not a capture gap.
+
+Three readers were added, all working on whatever document the pass is already
+holding:
+
+1. **Clause sections** (`enrichment/sections.js`). `enrichment/terms.js` walks
+   GeM's label/value template, which is useless on a state NIT — that is prose
+   under headings. This finds the heading (ELIGIBILITY CRITERIA, TERMS OF
+   PAYMENT, PERIOD OF COMPLETION, LIQUIDATED DAMAGES and the common variants)
+   and keeps the passage under it, trimmed of page furniture, with the heading
+   retained so the reader can see these are the department's own words.
+2. **A schedule of quantities printed inside the document** (`extractScheduleBoq`).
+   A BOQ table loses its structure in a text layer; what survives is a run of
+   "serial, description, unit, quantity, rate" lines. Three guards stop it
+   inventing a BOQ: at least three consecutively-numbered rows, a real unit of
+   measure, and a description that is not mostly digits.
+3. **A corrigendum the portal published only as a file**
+   (`corrigendumFromDocument`). "corrigendum3766.pdf" is the department's own
+   statement that the tender was amended. Deliberately narrow: an amended
+   *document* is not an amendment *notice*, so "SBDworksAmended.pdf" and
+   "Technicalbid_Kalwarroad_Revised.pdf" are refused.
+
+Two guards matter more than the readers:
+
+- **Prose must read as prose.** A GeM text layer is bilingual with the Hindi
+  half arriving as font-substitution mojibake, so a paragraph cut from it would
+  put broken glyphs on the page. A passage is kept only if it is mostly Latin
+  letters and real words; otherwise the column stays NULL. The labelled reader
+  runs first and the section reader only when it found nothing, so GeM never
+  takes this path.
+- **A standing attachment is not this tender's terms.** Tamil Nadu attaches "TN
+  Tenders Act" to all 147 of its tenders; others attach a standard bid document
+  or a procurement manual. Reading clauses out of those would stamp the same
+  boilerplate on hundreds of tenders and present a statute as the department's
+  own condition, so the section reader refuses them by name. Their money is
+  still read, because that is pinned to a label and sanity-checked.
+
+Verified against the three live non-GeM documents available: the statute
+handbook yields **0 sections and 0 BOQ lines**, which is the correct answer for
+a document that says nothing about any particular tender.
+
+`EXTRACTOR_VERSION` is 5, so every tender processed earlier is reconsidered.

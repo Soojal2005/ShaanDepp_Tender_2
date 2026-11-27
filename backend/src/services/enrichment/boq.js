@@ -103,6 +103,75 @@ export function extractGemBoq(text) {
   return { items, text: parts.join(' | ').slice(0, MAX_TEXT) };
 }
 
+/**
+ * Read a schedule of quantities out of an ordinary tender document's text.
+ *
+ * A BOQ table loses its structure in a PDF text layer, so this looks for what
+ * survives: a run of lines that each read "serial, description, unit, quantity"
+ * and optionally a rate. For example
+ *
+ *   1 Earthwork in excavation for foundations cum 120.50 250.00
+ *   2 PCC 1:4:8 with 40mm aggregate cum 18.00 4500.00
+ *
+ * Three guards keep this from inventing a BOQ, because a wrong quantity in
+ * front of a bidder is worse than an empty tab:
+ *
+ *  - at least MIN_ROWS consecutive-ish rows must parse. One match is noise;
+ *    a schedule is a block.
+ *  - the unit must be a real unit of measure, not any short word.
+ *  - the description must read as words, not as a run of numbers.
+ *
+ * @param {string} text extracted PDF text
+ * @returns {{items: Array, text: string|null}}
+ */
+export function extractScheduleBoq(text) {
+  if (!text || typeof text !== 'string') return { items: [], text: null };
+
+  // The units Indian schedules of quantity actually use.
+  const UNIT = /^(?:nos?|no\.?|each|set|sets|pair|pairs|unit|units|cum|cu\.?m|m3|sqm|sq\.?m|m2|rmt|rm|mtr|metre|meter|m|km|kg|kgs|quintal|mt|tonne|ton|ltr|litre|liter|bag|bags|bundle|roll|job|ls|lumpsum|day|days|month|months|hour|hrs?|%)$/i;
+  const ROW = /(?:^|\n)\s*(\d{1,3})(?:[.)]|\s)\s*([A-Za-z][^\n]{4,160}?)\s+([A-Za-z.%]{1,8})\s+([\d,]+(?:\.\d+)?)(?:\s+([\d,]+(?:\.\d+)?))?(?:\s+([\d,]+(?:\.\d+)?))?\s*(?=\n|$)/g;
+
+  const found = [];
+  let m;
+  while ((m = ROW.exec(text)) && found.length < MAX_ITEMS) {
+    const [, serial, rawName, unit, a, b, c] = m;
+    if (!UNIT.test(unit.replace(/\.$/, ''))) continue;
+    const name = cleanText(rawName);
+    if (!name || !/[A-Za-z]{3,}/.test(name)) continue;
+    // A description that is mostly digits is a stray table row, not an item.
+    if ((name.match(/\d/g) || []).length / name.length > 0.4) continue;
+    found.push({
+      serial: Number(serial),
+      code: serial,
+      name: name.slice(0, MAX_NAME),
+      unit,
+      quantity: number(a),
+      rate: number(b),
+      total: number(c),
+    });
+  }
+
+  // A real schedule numbers its rows in sequence. Require a run of them, so a
+  // handful of coincidental lines scattered through a 200-page document cannot
+  // become a bill of quantities.
+  const MIN_ROWS = 3;
+  let best = [];
+  let run = [];
+  for (const row of found) {
+    const previous = run[run.length - 1];
+    if (!previous || row.serial === previous.serial + 1) run.push(row);
+    else {
+      if (run.length > best.length) best = run;
+      run = [row];
+    }
+  }
+  if (run.length > best.length) best = run;
+  if (best.length < MIN_ROWS) return { items: [], text: null };
+
+  const items = best.map(({ serial, ...keep }) => keep);
+  return { items, text: boqTextFrom(items) };
+}
+
 // --- BOQ spreadsheets -------------------------------------------------------
 
 /** Which document is the BOQ, by the name and type the portal gave it. */
