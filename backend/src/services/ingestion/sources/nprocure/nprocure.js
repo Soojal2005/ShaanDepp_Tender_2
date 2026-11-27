@@ -57,7 +57,11 @@ export function createNprocureClient(opts = {}) {
     state = 'Gujarat',
     timeoutMs = config.crawler?.timeoutMs ?? 45_000,
     requestDelayMs = config.crawler?.requestDelayMs ?? 1_500,
-    maxPages = config.crawler?.maxPages ?? 40, // DataTable pages of pageLen rows
+    // One draw for the whole table. The portal reports ~3,750 live tenders, so
+    // this is sized well above that; the server returns whatever it has.
+    bulkLen = 4000,
+    // Below this many rows we keep waiting, so a stray 10-row refresh payload
+    // is never mistaken for the full table.
     pageLen = 50,
     headless = true,
     launchImpl = null,
@@ -71,9 +75,32 @@ export function createNprocureClient(opts = {}) {
     if (page > 0) return { content: [], totalElements: 0, totalPages: 1, page };
     const browser = await launchChromium({ headless, launchImpl });
     try {
-      const ctx = await browser.newContext({ locale: 'en-IN' });
+      // ignoreHTTPSErrors: nProcure serves an incomplete certificate chain (the
+      // Bihar portal has the same fault, see sources/bihar). Without this the
+      // request interception below cannot re-issue the table request at all.
+      // Everything read here is public, unauthenticated tender data.
+      const ctx = await browser.newContext({ locale: 'en-IN', ignoreHTTPSErrors: true });
       const pg = await ctx.newPage();
       pg.setDefaultTimeout(timeoutMs * 2);
+
+      // Capture the table's own response by intercepting the request it makes.
+      // This is what makes the crawl survive the portal's self-reload: we never
+      // have to read anything out of a page context that is about to be torn
+      // down. The page still builds and signs its own request; we only read the
+      // reply, which is plain JSON.
+      const payloads = [];
+      await pg.route('**/beforeLoginTenderTableList*', async (route) => {
+        try {
+          const response = await route.fetch();
+          const body = await response.text();
+          payloads.push(body);
+          await route.fulfill({ response, body });
+        } catch (err) {
+          log.warn('nprocure table response capture failed', { error: err.message });
+          await route.continue().catch(() => {});
+        }
+      });
+
       await pg.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {});
       const ready = await pg.waitForFunction(
         () => window.jQuery && window.jQuery.fn.DataTable && window.jQuery('#DataTables_Table_0').length && window.jQuery.fn.dataTable.isDataTable('#DataTables_Table_0'),
@@ -81,52 +108,45 @@ export function createNprocureClient(opts = {}) {
       ).then(() => true).catch(() => false);
       if (!ready) throw new SourceError('nProcure tender table did not initialise. The portal layout may have changed.');
 
-      // Step 1: set page length and wait for redraw.
-      await pg.evaluate(({ pageLen, drawTimeout }) => new Promise((res, rej) => {
+      // Ask the table for everything in one draw, through its own public API —
+      // one request is also politer than paging 3,700 rows ten at a time. Fired
+      // without awaiting the draw event: the portal reloads itself every ~11s,
+      // which destroys the JS context, and the response arrives on the route
+      // above either way.
+      await pg.evaluate((len) => {
         const dt = window.jQuery('#DataTables_Table_0').DataTable();
-        const timer = setTimeout(() => rej(new Error('page-len draw timeout')), drawTimeout);
-        dt.one('draw', () => { clearTimeout(timer); res(); });
-        dt.page.len(pageLen).draw(false);
-      }), { pageLen, drawTimeout: drawTimeoutMs }).catch((e) => {
-        throw new SourceError(`nProcure page-len init failed: ${e.message}`);
-      });
+        dt.page.len(len).draw(false);
+      }, bulkLen).catch((err) => log.warn('nprocure bulk draw request failed', { error: err.message }));
 
-      // Step 2: collect rows page-by-page from Node so each step has its own
-      //         timeout and partial results survive a late-page failure.
+      // Collect from the captured payloads until we hold everything the portal
+      // says it has. The page refreshes itself and re-requests its default ten
+      // rows, so several payloads arrive; the big one is the one we want, and
+      // `recordsFiltered` tells us when we have it all.
       const byId = new Map();
-      for (let p = 0; p < maxPages; p++) {
-        // Read the current page's rows.
-        const { rows, hasNext } = await pg.evaluate(() => {
-          const dt = window.jQuery('#DataTables_Table_0').DataTable();
-          const rows = [];
-          dt.rows().data().each((r) => rows.push(r));
-          const info = dt.page.info();
-          return { rows, hasNext: info.page + 1 < info.pages };
-        }).catch((e) => {
-          log.warn('nprocure row read failed', { page: p, error: e.message });
-          return { rows: [], hasNext: false };
-        });
-
-        for (const row of rows) {
-          const dto = parseNprocureRow(row, state);
-          if (dto.tenderId && !byId.has(dto.tenderId)) byId.set(dto.tenderId, dto);
+      const deadline = Date.now() + drawTimeoutMs;
+      let reportedTotal = 0;
+      let sawPayload = false;
+      while (Date.now() < deadline) {
+        for (const body of payloads.splice(0)) {
+          let parsed = null;
+          try { parsed = JSON.parse(body); } catch { continue; }
+          sawPayload = true;
+          reportedTotal = Math.max(reportedTotal, Number(parsed?.recordsFiltered ?? parsed?.iTotalRecords ?? 0) || 0);
+          for (const row of parsed?.data ?? []) {
+            const dto = parseNprocureRow(row, state);
+            if (dto.tenderId && !byId.has(dto.tenderId)) byId.set(dto.tenderId, dto);
+          }
         }
-        if (!hasNext) break;
-
-        // Advance to next DataTable page (with a timeout on the draw event).
-        const advanced = await pg.evaluate(({ drawTimeout }) => new Promise((res, rej) => {
-          const dt = window.jQuery('#DataTables_Table_0').DataTable();
-          const timer = setTimeout(() => rej(new Error('next-page draw timeout')), drawTimeout);
-          dt.one('draw', () => { clearTimeout(timer); res(true); });
-          dt.page('next').draw(false);
-        }), { drawTimeout: drawTimeoutMs }).catch((e) => {
-          log.warn('nprocure page advance failed', { page: p, error: e.message });
-          return false;
-        });
-        if (!advanced) break; // stop cleanly with whatever we collected
-
-        // Politeness delay between pages (Node-side, reliable).
-        if (requestDelayMs > 0) await new Promise((r) => setTimeout(r, requestDelayMs));
+        // The portal answered and says it has nothing: stop rather than sitting
+        // out the whole window waiting for rows that are not coming.
+        if (sawPayload && reportedTotal === 0) break;
+        // A few rows can be duplicates of one another, so settle for most of the
+        // reported total rather than insisting on an exact match.
+        if (reportedTotal && byId.size >= reportedTotal * 0.99) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (reportedTotal && byId.size < reportedTotal * 0.5) {
+        log.warn('nprocure captured far fewer rows than the portal reports', { captured: byId.size, reportedTotal });
       }
 
       const content = [...byId.values()];

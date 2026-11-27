@@ -132,7 +132,7 @@ the live portal, not inferred. Counts are **open** tenders.
 | GePNIC not yet detailed | 5,344 | — | — | No money at all because the detail page was never opened. Throughput-bound on `CRAWLER_MAX_DETAILS`, **not** on the listing walk (which already runs to `CRAWLER_MAX_PAGES`=100). 77% sit on two portals: Uttar Pradesh 2,621, Kerala 1,501. Cap raised 60 → 120. |
 | **CPWD** | 648 | 627 (97%) | 601 | Working; the listing itself publishes both. |
 | **POWERGRID** | 160 | 0 → fixed | 0 → fixed | Its per-tender detail page (`view-published-tender-details.aspx?tid=`) **is public** and publishes Tender Value, Tender EMD, Tender Fee, Pre Qualification Criteria, product category, tender type, form of contract and the pre-bid/opening dates. We were building that URL and never opening it. Detail capture now implemented and verified live: EMD on 3 of 4 sampled tenders, fee on 4 of 4. Note the portal prints `Tender Value 0` when undisclosed, which correctly stays NULL. |
-| Gujarat (nProcure) | 3,926 | 91% | **0** | The listing blob carries only value + deadline, no EMD. Each row has a `POST /view-nit-home` form (tender id + CSRF), so a detail page exists — but the homepage is an Angular app whose table arrives by XHR, and two probe attempts could not reach the detail page (no CSRF meta, no document body). **Needs a live interactive session** against the portal's own XHR endpoints. Not attempted blind. |
+| Gujarat (nProcure) | 3,749 live | 91% | **0** | **The adapter was broken in production** — last successful run 24 Nov, 64 failed runs in three days, so the data was going stale unnoticed. Cause: the portal now reloads its own homepage every ~11 seconds (its own CSP even blocks its own stylesheets) and serves an incomplete TLS chain, which destroyed the page context the adapter read rows from. Fixed by capturing the table's own response through request interception and asking its DataTable for the whole list in a single draw — verified live: 3,749 tenders in 33s, 91% with value, 0 parse problems. One request instead of ~75 paged ones. **EMD is still not available:** it is absent from the listing JSON, and the detail page needs a POST whose CSRF field the listing renders as a literal placeholder. |
 | Telangana + Andhra (Vupadhi) | 4,363 | 80% | **0** | Same shape of problem, behind jCryption. `viewtender(<procId>)` ids are captured but no GET URL is known. Deferred for the same reason. |
 | **ISRO** | 113 | 0 | 0 | Verified live: the detail page (`homeTenderView?tenderId=`) is a 4.7 KB stub with two label/value pairs and no money. ISRO genuinely publishes none. Nothing to gain. |
 | HPCL / BPCL | 102 | 0 | 0 | No public per-tender page (HPCL's detail is a login-gated modal; BPCL's archive is behind an encrypted search). |
@@ -148,10 +148,18 @@ is entirely the source's.
 
 ### Next steps, in value order
 
-1. **Gujarat (nProcure) EMD — 3,926 tenders.** Reverse-engineer the detail POST
-   with devtools open on the live site. The adapter already holds a Playwright
-   session and already POSTs to `/beforeLoginTenderTableList`, so the session and
-   CSRF handling exist; only the detail request is missing.
+1. **Gujarat (nProcure) EMD — 3,749 tenders.** The listing is fixed and fresh
+   again, but EMD lives only on the detail page (`POST /view-nit-home` with a
+   tender id and a CSRF token). Two things make it awkward: the listing HTML
+   renders the `_csrf` field as the literal string `token`, so the real token
+   comes from somewhere else, and the page reloads every ~11s, which leaves a
+   short window to act in. Worth one focused session now that the listing
+   capture is reliable.
+   Note what is NOT acceptable here: the request body to the table endpoint is
+   encrypted client-side (`{"jsonData":"..."}`). We let the portal's own
+   JavaScript build and sign that request and we read the plaintext reply. We do
+   not reimplement or bypass that encryption, which is why the fix drives their
+   DataTable rather than calling the endpoint directly.
 2. **Vupadhi full listing + EMD — 4,363 tenders.** Needs the jCryption work that
    Phase B deferred.
 3. **Watch one real crawl run** after the `CRAWLER_MAX_DETAILS` raise and confirm
