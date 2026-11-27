@@ -276,7 +276,13 @@ export async function getTender(q, id, { userId = null, orgId = null } = {}) {
   );
   if (!row) throw notFound('Tender not found');
   const [documents, boq, corrigendaRows] = await Promise.all([
-    q.many('SELECT id, name, doc_type, size_label, url, external_id FROM tender_documents WHERE tender_id = $1 ORDER BY id', [id]),
+    q.many(
+      `SELECT d.id, d.name, d.doc_type, d.size_label, d.url, d.external_id,
+              (f.document_id IS NOT NULL) AS stored
+         FROM tender_documents d
+         LEFT JOIN tender_document_files f ON f.document_id = d.id
+        WHERE d.tender_id = $1 ORDER BY d.id`,
+      [id]),
     q.many('SELECT item_code, item_name, quantity, unit, estimated_rate, total_amount FROM tender_boq_items WHERE tender_id = $1 ORDER BY id LIMIT 500', [id]),
     // Each corrigendum may carry zero or more downloadable attachments (served through our proxy).
     q.many(
@@ -311,7 +317,13 @@ export async function getTender(q, id, { userId = null, orgId = null } = {}) {
     // browser worker even though no URL is stored (the link is session-bound).
     documents: documents.map((d) => ({
       id: d.id, name: d.name, type: d.doc_type, sizeLabel: d.size_label,
-      downloadable: Boolean(d.url) || (config.gepnic?.enabled && isGepnicProvider(row.provider_id)),
+      // A copy we already hold always wins: the portal is asked for a given
+      // document once, not once per subscriber.
+      downloadable: Boolean(d.stored) || Boolean(d.url) || (config.gepnic?.enabled && isGepnicProvider(row.provider_id)),
+      // No direct link, but the portal will hand it over once a person answers
+      // its verification code — see services/gepnic/relay.js. Drives the
+      // "Get document" action rather than a plain download.
+      fetchable: !d.stored && !d.url && Boolean(config.gepnic?.enabled) && isGepnicProvider(row.provider_id),
       // Drives the drawer's "Download PDF" button. GeM bid documents are PDFs
       // served from extension-less paths (/showbidDocument/{id}).
       pdf: isPdfDocument(d, row.provider_id),

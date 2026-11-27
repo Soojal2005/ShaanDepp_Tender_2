@@ -88,6 +88,40 @@ test('streams a zip bid-document bundle, naming it by its real bytes', async () 
   }
 });
 
+test('keeps a copy of a fetched document and serves the second request from it', async () => {
+  // The point of keeping it: the portal is asked for a given file once, not
+  // once per subscriber who opens that tender.
+  const ctx = await makeContext();
+  let upstreamHits = 0;
+  const restore = stubFetch(() => {
+    upstreamHits += 1;
+    return new Response(Buffer.from('%PDF-1.4 notice bytes'), { headers: { 'content-type': 'application/pdf' } });
+  });
+  try {
+    const tenderId = await insertTender(ctx.db);
+    const docId = await addDoc(ctx.db, tenderId, 'https://eprocure.gov.in/eprocure/app?download=7');
+    const client = await signIn(ctx.app, ADMIN);
+
+    const first = await client.get(`/tenders/${tenderId}/documents/${docId}/file`).buffer();
+    assert.equal(first.status, 200);
+    assert.equal(upstreamHits, 1);
+
+    const second = await client.get(`/tenders/${tenderId}/documents/${docId}/file`).buffer();
+    assert.equal(second.status, 200);
+    assert.equal(second.headers['content-type'], 'application/pdf');
+    assert.equal(upstreamHits, 1, 'the second request must not touch the portal again');
+
+    const stored = await ctx.db.withContext(SYSTEM, (q) =>
+      q.maybeOne('SELECT size_bytes, content_type FROM tender_document_files WHERE document_id = $1', [docId]));
+    assert.ok(stored, 'the file is kept');
+    assert.equal(stored.content_type, 'application/pdf');
+    assert.ok(stored.size_bytes > 0);
+  } finally {
+    restore();
+    await ctx.close();
+  }
+});
+
 test('refuses a file whose signature is not one we serve', async () => {
   const ctx = await makeContext();
   // An ELF binary: plausible content-type, bytes we will not pass to a subscriber.

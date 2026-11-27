@@ -31,6 +31,15 @@ const HTML = `
 const fakeFetch = (body, { ok = true, status = 200 } = {}) =>
   async () => ({ ok, status, text: async () => body });
 
+// ISRO links each tender's notice PDF straight off the listing. Verified live
+// on 27 November 2026: viewDocumentPT?tenderId=... returns 200 with
+// content-type application/pdf, no login and no verification step.
+const DOC_ROW_HTML = `<table><tr>
+  <td>IS202600103701</td><td>SAC</td><td>Supply of optical bench</td>
+  <td>25-December-2026 15:30</td><td>26-December-2026 11:00</td>
+  <td><a href="viewDocumentPT?tenderId=IS202600103701">Tender Document</a></td>
+</tr></table>`;
+
 describe('ISRO eProc listing parsing', () => {
   it('extracts id, centre, title, dates and a per-tender detail url', () => {
     const rows = parseIsroListing(HTML, { baseUrl: 'https://eproc.isro.gov.in' });
@@ -73,5 +82,28 @@ describe('ISRO eProc listing parsing', () => {
   it('throws a SourceError when the listing has no parseable rows', async () => {
     const client = createIsroClient({ fetchImpl: fakeFetch('<table><tr><th>Tender No</th></tr></table>') });
     await assert.rejects(() => client.tenders({ page: 0 }), /no parseable tenders/);
+  });
+});
+
+describe('ISRO tender documents', () => {
+  it('takes the notice PDF link from the row', () => {
+    const [row] = parseIsroListing(DOC_ROW_HTML, { baseUrl: 'https://eproc.isro.gov.in' });
+    assert.equal(row.documents.length, 1);
+    assert.equal(row.documents[0].url, 'https://eproc.isro.gov.in/viewDocumentPT?tenderId=IS202600103701');
+    assert.match(row.documents[0].name, /IS202600103701/);
+  });
+
+  it('carries it through the normaliser as a real download', () => {
+    const [row] = parseIsroListing(DOC_ROW_HTML, { baseUrl: 'https://eproc.isro.gov.in' });
+    const { record } = normalizeCpppTender(row);
+    assert.equal(record.hasDocuments, true);
+    assert.ok(record.documents[0].url, 'the file is public, so it keeps its url');
+  });
+
+  it('reports no document when the row has no link, rather than inventing one', () => {
+    const noLink = DOC_ROW_HTML.replace(/<td><a[\s\S]*?<\/td>/, '<td></td>');
+    const [row] = parseIsroListing(noLink, { baseUrl: 'https://eproc.isro.gov.in' });
+    assert.deepEqual(row.documents, []);
+    assert.equal(normalizeCpppTender(row).record.hasDocuments, false);
   });
 });

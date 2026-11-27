@@ -127,6 +127,10 @@ async function saveTempFromRequest(context, href, filename) {
   return { tempPath, filename };
 }
 
+// Shared with the human-in-the-loop relay (./relay.js), which needs the same
+// navigation but then stops at the portal's verification gate.
+export { openListing, openTenderDetail, documentLocator };
+
 /**
  * Download one tender document. Returns { tempPath, filename } — the caller
  * streams tempPath to the client and must unlink it afterwards.

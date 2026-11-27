@@ -3,18 +3,40 @@ import { unlink } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import ExcelJS from 'exceljs';
 import { Router } from 'express';
-import { requireAuth, withUserDb } from '../auth/middleware.js';
+import { requireAuth, withSystemDb, withUserDb } from '../auth/middleware.js';
 import { config } from '../config.js';
-import { asyncHandler, conflict, HttpError, notFound } from '../errors.js';
-import { proxyDocument, pdfFileName } from '../services/documentProxy.js';
+import { log } from '../log.js';
+import { asyncHandler, badRequest, conflict, HttpError, notFound } from '../errors.js';
+import { documentFileName, fetchDocumentBuffer, MAX_PROXY_BYTES, proxyDocument, pdfFileName } from '../services/documentProxy.js';
 import { getGepnicManager } from '../services/gepnic/index.js';
 import { DocumentUnavailableError, fetchTenderDocumentWithRetry } from '../services/gepnic/download.js';
+import { cancelChallenge, CaptchaRejectedError, startChallenge, submitChallenge } from '../services/gepnic/relay.js';
 import { isGepnicProvider, portalTenderId } from '../services/ingestion/sources/cppp/portals.js';
 import { exportTenders, filtersSchema, getTender, pagingSchema, searchTenders, tenderFacets } from '../services/tenderSearch.js';
 import { tenderRef } from '../util.js';
 import { id as idSchema, parse, z } from '../validate.js';
 
 const MAX_SAVED_SEARCHES = 50;
+
+
+/**
+ * Keep a document a user fetched through the verification relay.
+ *
+ * Writing it means the portal is asked for a given file once rather than once
+ * per interested subscriber — better for them and instant for everyone after.
+ * Stored in Postgres because this deployment has no object-storage credential;
+ * the relay enforces a size ceiling before anything reaches here.
+ */
+async function saveRelayedDocument(req, { docId, tenderId, buffer, contentType }) {
+  await withSystemDb(req, (q) => q.query(
+    `INSERT INTO tender_document_files (document_id, tender_id, content_type, size_bytes, bytes, fetched_by)
+     VALUES ($1,$2,$3,$4,$5,$6)
+     ON CONFLICT (document_id) DO UPDATE SET
+       content_type = EXCLUDED.content_type, size_bytes = EXCLUDED.size_bytes,
+       bytes = EXCLUDED.bytes, fetched_by = EXCLUDED.fetched_by, fetched_at = now()`,
+    [docId, tenderId, contentType, buffer.length, buffer, req.auth?.user?.id ?? null],
+  ));
+}
 
 const parseFilters = (query) => parse(filtersSchema, query);
 const passthrough = (req, res, next) => next();
@@ -166,6 +188,21 @@ export function tendersRoutes({ limiters } = {}) {
         ));
       if (!doc) throw notFound('Document not found');
 
+      // A copy someone already fetched through the verification relay. Serving
+      // it from here means the portal is asked for a given document once, not
+      // once per interested subscriber.
+      const stored = await withSystemDb(req, (q) =>
+        q.maybeOne('SELECT content_type, size_bytes, bytes FROM tender_document_files WHERE document_id = $1', [docId]));
+      if (stored) {
+        res.setHeader('Content-Type', stored.content_type);
+        res.setHeader('Content-Length', String(stored.size_bytes));
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(documentFileName(doc.name, stored.content_type))}`);
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end(stored.bytes);
+        return;
+      }
+
       // GePNIC documents have no durable URL — serve them on demand through the
       // browser worker, which re-opens the tender's detail page in a live session.
       if (config.gepnic.enabled && isGepnicProvider(doc.provider_id)) {
@@ -174,7 +211,97 @@ export function tendersRoutes({ limiters } = {}) {
       }
 
       if (!doc.url) throw notFound('Document not found');
+
+      // Keep a copy on the way through, so the portal is asked for this file
+      // once rather than once per subscriber who opens the tender. Anything too
+      // large to hold is streamed straight through as before.
+      const kept = await fetchDocumentBuffer(doc.url, { maxBytes: config.gepnic?.relayMaxBytes ?? MAX_PROXY_BYTES })
+        .catch((err) => { log.warn('document buffer fetch failed, streaming instead', { docId, error: err.message }); return null; });
+      if (kept) {
+        await saveRelayedDocument(req, { docId, tenderId, buffer: kept.buffer, contentType: kept.contentType });
+        res.setHeader('Content-Type', kept.contentType);
+        res.setHeader('Content-Length', String(kept.buffer.length));
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(documentFileName(doc.name, kept.contentType))}`);
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end(kept.buffer);
+        return;
+      }
       await proxyDocument(doc.url, res, { fileName: pdfFileName(doc.name) });
+    })
+  );
+
+  // ---- Verification relay for portal-gated documents -------------------------
+  // The GePNIC portals give their documents to anyone, with no account and no
+  // digital signature, but only after a visitor types a verification code. We do
+  // not answer that code for them: these two endpoints show the portal's own
+  // challenge to the person who asked for the file, and forward the answer they
+  // type. Step one opens a live session and returns the challenge image; step two
+  // submits the answer on that same session, stores the file and serves it.
+  r.post(
+    '/:tenderId/documents/:docId/challenge',
+    limiters?.documentDownload ?? passthrough,
+    asyncHandler(async (req, res) => {
+      const { tenderId, docId } = parse(z.object({ tenderId: idSchema, docId: idSchema }), req.params);
+      const doc = await withUserDb(req, (q) =>
+        q.maybeOne(
+          `SELECT d.name, t.provider_id, t.source_id
+             FROM tender_documents d JOIN tenders t ON t.id = d.tender_id
+            WHERE d.id = $1 AND d.tender_id = $2`,
+          [docId, tenderId]
+        ));
+      if (!doc) throw notFound('Document not found');
+      if (!config.gepnic.enabled) throw badRequest('On-demand document fetching is switched off on this server.');
+
+      const started = await startChallenge(getGepnicManager(), {
+        providerId: doc.provider_id,
+        tenderSourceId: doc.source_id,
+        docName: doc.name,
+        userId: req.user?.id ?? null,
+      });
+      // Some documents are not gated at all; if the file arrived, keep it.
+      if (started.file) {
+        await saveRelayedDocument(req, { docId, tenderId, ...started.file });
+        res.json({ ready: true });
+        return;
+      }
+      res.json({ challengeId: started.challengeId, image: started.image, expiresAt: started.expiresAt });
+    })
+  );
+
+  r.post(
+    '/:tenderId/documents/:docId/challenge/:challengeId',
+    limiters?.documentDownload ?? passthrough,
+    asyncHandler(async (req, res) => {
+      const { tenderId, docId, challengeId } = parse(z.object({
+        tenderId: idSchema, docId: idSchema, challengeId: z.string().uuid(),
+      }), req.params);
+      const { answer } = parse(z.object({ answer: z.string().min(1).max(24) }), req.body ?? {});
+
+      try {
+        const file = await submitChallenge(challengeId, answer);
+        await saveRelayedDocument(req, { docId, tenderId, ...file });
+        res.json({ ready: true });
+      } catch (err) {
+        // A wrong code is an ordinary outcome, not a failure: the portal issues a
+        // fresh image and the user tries again on the same session. Carried in
+        // the standard error envelope so the client's ApiError exposes it.
+        if (err instanceof CaptchaRejectedError) {
+          throw new HttpError(400, err.message, { code: 'captcha_retry', details: { image: err.image } });
+        }
+        throw err;
+      }
+    })
+  );
+
+  r.delete(
+    '/:tenderId/documents/:docId/challenge/:challengeId',
+    asyncHandler(async (req, res) => {
+      const { challengeId } = parse(z.object({
+        tenderId: idSchema, docId: idSchema, challengeId: z.string().uuid(),
+      }), req.params);
+      cancelChallenge(challengeId);
+      res.status(204).end();
     })
   );
 

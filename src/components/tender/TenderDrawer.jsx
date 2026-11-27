@@ -3,6 +3,7 @@ import { ClipboardCheck, Download, ExternalLink, Star, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { Button, ErrorNote, Loading } from '../ui.jsx';
 import RequestHelp from '../desk/RequestHelp.jsx';
+import DocumentChallenge from './DocumentChallenge.jsx';
 import { useToast } from '../Toast.jsx';
 import { useI18n } from '../../i18n/index.jsx';
 import { api } from '../../lib/api.js';
@@ -31,6 +32,7 @@ export default function TenderDrawer({ tenderId, onClose, onWatchChange }) {
   const { t, lang } = useI18n();
   const toast = useToast();
   const [tab, setTab] = useState('overview');
+  const [fetching, setFetching] = useState(null);
   const [notes, setNotes] = useState('');
   const [askDesk, setAskDesk] = useState(false);
   const { user } = useAuth();
@@ -188,7 +190,9 @@ export default function TenderDrawer({ tenderId, onClose, onWatchChange }) {
                         </span>
                         {d.downloadable
                           ? <a href={api.url(`/tenders/${tender.id}/documents/${d.id}/file`)} download>{t('common.download')}</a>
-                          : <span className="cell-sub">{t('tender.onPortalOnly')}</span>}
+                          : d.fetchable
+                            ? <Button size="sm" variant="outline" onClick={() => setFetching(d)}>{t('tender.getDoc')}</Button>
+                            : <span className="cell-sub">{t('tender.onPortalOnly')}</span>}
                       </li>
                     ))}
                   </ul>
@@ -234,6 +238,20 @@ export default function TenderDrawer({ tenderId, onClose, onWatchChange }) {
         )}
       </aside>
       {askDesk && tender && <RequestHelp tenderId={tender.id} tenderTitle={tender.title} onClose={() => setAskDesk(false)} />}
+      {fetching && tender && (
+        <DocumentChallenge
+          tenderId={tender.id}
+          doc={fetching}
+          onClose={() => setFetching(null)}
+          onFetched={() => {
+            // The file is stored now, so the ordinary download route serves it.
+            // Reload the dossier too, so the row turns into a plain download for
+            // this user and for everyone after them.
+            window.open(api.url(`/tenders/${tender.id}/documents/${fetching.id}/file`), '_blank');
+            detail.reload?.();
+          }}
+        />
+      )}
     </div>
   );
 }

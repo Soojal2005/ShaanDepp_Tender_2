@@ -252,3 +252,49 @@ Live result: **13 to 18 term fields per bid**, up from zero before today.
   the same page, so this is non-disclosure, not a parsing gap. Open tenders carry
   a value 83% of the time, Limited 29%, Single 9% — it tracks the procurement
   method.
+
+---
+
+## Tender documents: where the PDF comes from, per portal (27 November 2026)
+
+The rule applied everywhere: **take the file directly if the portal serves it;
+where the portal gates it behind a verification code, let the user answer that
+code and carry the answer; where the portal publishes no file at all, say so.**
+Whatever route a file arrives by, it is stored once in
+`tender_document_files` (Supabase Postgres) and every later request is served
+from there — so a given document is fetched from the portal once, not once per
+subscriber.
+
+| Portal | Open tenders | Document route | Verified |
+|---|---|---|---|
+| **GeM** | 43,332 | **Direct.** `showbidDocument/{id}` is a public PDF. | 3 PDFs downloaded live |
+| **GePNIC** (CPPP + ~47 state/central) | ~46,000 | **Relay.** Free to anyone, no account and no DSC, but the portal asks for a verification code. The user answers it; we forward it. | gate page fetched with the session's own cookies: captcha image + input, no password field, no DSC |
+| **ISRO** | 113 | **Direct.** `viewDocumentPT?tenderId=…` is a public PDF linked from each listing row. | 92/92 rows carried a link; 3 fetched (200, application/pdf, ~160 KB) |
+| **POWERGRID** | 160 | **Direct.** `/pgciltenders/Files/<guid>/…` serves the notice PDF or the Volume/Bidding zip bundles. | PDFs and zips fetched live |
+| **CPWD** | 648 | **None found.** Its public page is a JS shell; documents would need the browser flow. Not yet investigated. | listing root returns 1.3 KB of app shell |
+| **Gujarat (nProcure)** | 3,749 | **Blocked.** A documents route exists (`POST /view-nit-document`) but the listing renders its CSRF field as a literal placeholder and the table request body is encrypted client-side. The relay does not help: the gate is encryption, not a human-answerable challenge. | probed; see the Gujarat row above |
+| **Telangana + Andhra (Vupadhi)** | 4,363 | **Blocked**, same shape, behind jCryption. | deferred since Phase B |
+| **HPCL / BPCL** | 102 | **None.** No public per-tender page exists. | adapter headers, re-read |
+| **Bihar** | 1,146 | **None.** The feed carries no document field. | `getTenderList` inspected live |
+
+So documents are obtainable for roughly **89,600 of ~99,700 open tenders**:
+directly for 43,605 and through the user-answered relay for ~46,000. The ~10,000
+that remain are blocked by client-side encryption (Gujarat, Telangana, Andhra)
+or genuinely publish nothing (HPCL, BPCL, Bihar), with CPWD unexamined.
+
+### What we will not do
+
+Solve a CAPTCHA automatically. That is why the GePNIC route puts the challenge
+in front of the person who wants the file: the portal's check is answered by a
+human, which is what it exists for, and we only carry the answer. Nothing in
+`services/gepnic/relay.js` reads, guesses or outsources a code.
+
+### Switching the relay on
+
+It needs `GEPNIC_SESSION_ENABLED=on` (off by default, and unset on the server, so
+the "Get document" action does not appear until it is enabled) and a Chromium in
+the container, which the image already has. A pending challenge holds one browser
+session for up to `GEPNIC_RELAY_TTL_MS` (3 minutes), bounded by
+`GEPNIC_MAX_CONCURRENT_DOWNLOADS`. `GEPNIC_RELAY_MAX_BYTES` (25 MB) caps what is
+stored, because the bytes live in Postgres rather than object storage — this
+deployment has no storage credential, only the browser's publishable key.

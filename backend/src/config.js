@@ -176,6 +176,12 @@ const schema = z.object({
   GEPNIC_SESSION_HEALTH_INTERVAL_MS: z.coerce.number().int().min(10000).default(300000),
   GEPNIC_SESSION_RETRY_LIMIT: z.coerce.number().int().min(0).max(3).default(1),
   GEPNIC_LOCATE_MAX_PAGES: z.coerce.number().int().min(1).max(500).default(40),
+  // Human-in-the-loop document relay (services/gepnic/relay.js). A pending
+  // challenge holds a live browser session, so the window is short: long enough
+  // to read a code off an image and type it, not long enough to pin a session
+  // open. The size ceiling matters because the file is stored in Postgres.
+  GEPNIC_RELAY_TTL_MS: z.coerce.number().int().min(30000).max(600000).default(180000),
+  GEPNIC_RELAY_MAX_BYTES: z.coerce.number().int().min(100000).default(26214400),
 
   // Prune expired tenders. Deletes tenders whose deadline passed more than
   // PRUNE_EXPIRED_GRACE_DAYS ago, keeping any a user watchlisted or raised a
@@ -372,6 +378,8 @@ function load(env) {
       healthIntervalMs: c.GEPNIC_SESSION_HEALTH_INTERVAL_MS,
       retryLimit: c.GEPNIC_SESSION_RETRY_LIMIT,
       locateMaxPages: c.GEPNIC_LOCATE_MAX_PAGES,
+      relayTtlMs: c.GEPNIC_RELAY_TTL_MS,
+      relayMaxBytes: c.GEPNIC_RELAY_MAX_BYTES,
       chromiumPath: c.CRAWLER_CHROMIUM_PATH,
       userAgent: c.CRAWLER_USER_AGENT,
       timeoutMs: c.CRAWLER_TIMEOUT_MS,

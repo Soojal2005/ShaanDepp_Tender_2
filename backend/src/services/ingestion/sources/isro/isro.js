@@ -45,7 +45,19 @@ export function parseIsroListing(html, { baseUrl = 'https://eproc.isro.gov.in', 
     if (!tenderId || !TENDER_ID.test(tenderId) || byId.has(tenderId)) return;
     const centre = cleanText($(tds[1]).text());
     const title = cleanText($(tds[2]).text());
+
+    // ISRO serves each tender's notice as a public PDF straight off the listing
+    // (viewDocumentPT?tenderId=…), with no login and no verification step —
+    // verified live on 27 November 2026: 200, application/pdf, ~160 KB. Read the
+    // row's own link rather than constructing one, so a layout change shows up
+    // as a missing document instead of a dead link.
+    const docHref = $(tr).find('a[href*="viewDocument" i]').first().attr('href');
+    const documents = docHref
+      ? [{ name: `Tender notice ${tenderId}.pdf`, type: 'Tender Document', url: new URL(docHref, `${root}/`).toString() }]
+      : [];
+
     byId.set(tenderId, {
+      documents,
       tenderId,
       refNo: tenderId,
       title,

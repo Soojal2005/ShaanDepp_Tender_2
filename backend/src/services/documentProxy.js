@@ -36,6 +36,15 @@ const SIGNATURES = [
 ];
 const MAX_MAGIC = Math.max(...SIGNATURES.map((s) => s.magic.length));
 
+/**
+ * Name a download by what it actually is. Used for a file we served straight
+ * through and for one we kept, so both arrive with a sensible extension.
+ */
+export function documentFileName(name, contentType) {
+  const sig = SIGNATURES.find((s) => s.contentType === String(contentType || '').toLowerCase());
+  return withExtension(name, sig?.ext ?? 'pdf');
+}
+
 /** Give the download the extension its bytes actually warrant. */
 function withExtension(name, ext) {
   const base = String(name || 'tender-document').replace(/\.(pdf|zip|xlsx?|docx?|rar)$/i, '');
@@ -51,6 +60,49 @@ const badGateway = (message = 'The source document could not be retrieved.') => 
 // or a raw IP that could reach something internal — is refused.
 const ALLOWED_HOSTS = new Set(GEPNIC_PORTALS.map((p) => new URL(p.baseUrl).hostname.toLowerCase()));
 const IP_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$|:/; // IPv4, or any IPv6 (contains ':')
+
+/**
+ * Fetch a document into memory so it can be kept as well as served.
+ *
+ * Same host allowlist, redirect re-validation and signature check as the
+ * streaming path — this differs only in handing back the bytes, so the caller
+ * can store the file and spare the portal a second request for it later.
+ * Returns null when the document is larger than `maxBytes`, which tells the
+ * caller to stream it instead of keeping it.
+ *
+ * @returns {Promise<{buffer: Buffer, contentType: string, ext: string}|null>}
+ */
+export async function fetchDocumentBuffer(rawUrl, { maxBytes = MAX_PROXY_BYTES } = {}) {
+  const url = assertFetchableUrl(rawUrl);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), OVERALL_TIMEOUT_MS);
+  try {
+    const upstream = await fetchFollowing(url, controller.signal);
+    if (!upstream.ok || !upstream.body) throw badGateway();
+    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) throw badGateway('The source returned a web page, not a file — the link may have expired.');
+    const declared = Number(upstream.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) return null;
+
+    const chunks = [];
+    let total = 0;
+    const reader = upstream.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) { await reader.cancel().catch(() => {}); return null; }
+      chunks.push(Buffer.from(value));
+    }
+    const buffer = Buffer.concat(chunks);
+    if (!buffer.length) throw badGateway('The source returned an empty document.');
+    const signature = SIGNATURES.find((sig) => buffer.subarray(0, sig.magic.length).equals(sig.magic));
+    if (!signature) throw badGateway('The source did not return a document we can serve.');
+    return { buffer, contentType: signature.contentType, ext: signature.ext };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 /** Validate a document URL and return it, or throw a 502. Re-checked on every redirect hop. */
 export function assertFetchableUrl(raw) {
