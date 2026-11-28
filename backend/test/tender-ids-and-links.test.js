@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { canonicalBaseUrl } from '../src/config.js';
 import { portalTenderId } from '../src/services/ingestion/sources/cppp/portals.js';
-import { isPdfDocument, listView } from '../src/services/tenderSearch.js';
+import { documentActions, isPdfDocument, listView } from '../src/services/tenderSearch.js';
 import { renderDigestEmail } from '../src/services/alerts/email.js';
 
 describe('emailed links use a host that resolves', () => {
@@ -89,5 +89,54 @@ describe("the portal's own tender / bid ID", () => {
     });
     assert.ok(html.includes('60/Civil/D1/2026-27'));
     assert.ok(html.includes('ID 2026_IITK_931268_1'));
+  });
+});
+
+describe('what the dossier offers for one document', () => {
+  // The regression that made every GePNIC tender show a download that errored.
+  // Those files have no URL of their own and we hold no copy: the portal hands
+  // them over only once a person answers its verification code, so the only
+  // action that can work is the relay. Before this, `downloadable` was true for
+  // them whenever the session worker was on, and the drawer tests `downloadable`
+  // before `fetchable`, so the dialog that does work was unreachable.
+  const gated = { stored: false, url: null };
+
+  it('offers the relay, not a download, for a gated GePNIC document', () => {
+    assert.deepEqual(
+      documentActions(gated, { providerId: 'cppp', gepnicEnabled: true }),
+      { downloadable: false, fetchable: true }
+    );
+  });
+
+  it('offers nothing when the relay is switched off', () => {
+    assert.deepEqual(
+      documentActions(gated, { providerId: 'cppp', gepnicEnabled: false }),
+      { downloadable: false, fetchable: false }
+    );
+  });
+
+  it('serves a copy we already hold, relay or no relay', () => {
+    assert.deepEqual(
+      documentActions({ stored: true, url: null }, { providerId: 'cppp', gepnicEnabled: true }),
+      { downloadable: true, fetchable: false }
+    );
+  });
+
+  it('serves a document that has a URL the proxy can fetch', () => {
+    assert.deepEqual(
+      documentActions({ stored: false, url: 'https://bidplus.gem.gov.in/showbidDocument/1' }, { providerId: 'gem', gepnicEnabled: true }),
+      { downloadable: true, fetchable: false }
+    );
+  });
+
+  it('never offers the relay for a portal that is not plain GePNIC', () => {
+    // POWERGRID and ISRO publish real URLs; a missing one there is a capture
+    // gap, not something a verification code would unlock.
+    for (const providerId of ['gem', 'powergrid', 'isro']) {
+      assert.deepEqual(
+        documentActions(gated, { providerId, gepnicEnabled: true }),
+        { downloadable: false, fetchable: false }, providerId
+      );
+    }
   });
 });

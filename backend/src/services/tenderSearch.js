@@ -266,6 +266,37 @@ const WATCH = (p) => `EXISTS (SELECT 1 FROM watchlist_items w WHERE w.tender_id 
 // The dot is escaped: unescaped, `.pdf` is "any character then pdf", so a
 // document named "Specpdf" counted as a PDF and could become the drawer's
 // "Download PDF" button ahead of the real notice.
+/**
+ * What the dossier can offer for one stored document.
+ *
+ * `downloadable` means "we can serve these bytes now": we hold a copy, or we
+ * have a URL the proxy can fetch. Nothing else.
+ *
+ * It used to also be true for any GePNIC document once the session worker was
+ * on, which made the drawer render a plain download link for a file that cannot
+ * be fetched that way — the portal gates it behind a verification code (verified
+ * live 27 Nov 2026: an anonymous request returns the portal shell, not the
+ * file). Worse, `fetchable` was true for exactly the same documents, and the
+ * drawer tests `downloadable` first, so the "Get document" dialog that DOES
+ * work — it shows the portal's own code and forwards the answer the user types —
+ * was unreachable. Every GePNIC tender therefore offered a button that could
+ * only ever error. The relay also copes with an ungated file (startChallenge
+ * hands it back straight away), so sending these down the `fetchable` path
+ * loses nothing.
+ *
+ * @param {{stored?: boolean, url?: string|null}} doc
+ * @param {{providerId: string|null, gepnicEnabled?: boolean}} ctx
+ * @returns {{downloadable: boolean, fetchable: boolean}}
+ */
+export function documentActions(doc, { providerId, gepnicEnabled = false } = {}) {
+  const stored = Boolean(doc.stored);
+  const hasUrl = Boolean(doc.url);
+  return {
+    downloadable: stored || hasUrl,
+    fetchable: !stored && !hasUrl && Boolean(gepnicEnabled) && isGepnicProvider(providerId),
+  };
+}
+
 const PDF_RE = /\.pdf(?:$|[?#])/i;
 /** Whether a stored tender document is a PDF (by its name or URL, or a PDF-only portal). */
 export function isPdfDocument(doc, providerId) {
@@ -397,18 +428,12 @@ export async function getTender(q, id, { userId = null, orgId = null } = {}) {
     penaltyTerms: row.penalty_terms,
     lastUpdated: row.last_source_update,
     watchNotes: row.watch_notes,
-    // A document is downloadable either through the proxy (it has a stored URL)
-    // or, for a GePNIC portal with the session worker enabled, on demand via the
-    // browser worker even though no URL is stored (the link is session-bound).
+    // A copy we already hold always wins: the portal is asked for a given
+    // document once, not once per subscriber. See documentActions for why a
+    // GePNIC document is offered through the relay rather than as a download.
     documents: documents.map((d) => ({
       id: d.id, name: d.name, type: d.doc_type, sizeLabel: d.size_label,
-      // A copy we already hold always wins: the portal is asked for a given
-      // document once, not once per subscriber.
-      downloadable: Boolean(d.stored) || Boolean(d.url) || (config.gepnic?.enabled && isGepnicProvider(row.provider_id)),
-      // No direct link, but the portal will hand it over once a person answers
-      // its verification code — see services/gepnic/relay.js. Drives the
-      // "Get document" action rather than a plain download.
-      fetchable: !d.stored && !d.url && Boolean(config.gepnic?.enabled) && isGepnicProvider(row.provider_id),
+      ...documentActions(d, { providerId: row.provider_id, gepnicEnabled: config.gepnic?.enabled }),
       // Drives the drawer's "Download PDF" button. GeM bid documents are PDFs
       // served from extension-less paths (/showbidDocument/{id}).
       pdf: isPdfDocument(d, row.provider_id),

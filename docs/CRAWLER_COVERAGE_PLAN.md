@@ -576,3 +576,79 @@ no-op.
   them. Asserted in `crawler.nprocure.test.js`.
 - Migrations 001–023 are all applied in production; the trigram indexes from 022
   do exist.
+
+### Corrections after reading the server's real environment, 28 November 2026
+
+The audit above was written against the repository's local `.env.production`.
+The server's actual environment differs from it, which changes two conclusions
+and exposes one more bug. Recorded here because the local file is gitignored and
+so cannot be trusted as a record of what production runs.
+
+**The GePNIC download button was broken, and this is the reported fault.**
+Production runs `GEPNIC_SESSION_ENABLED=on` (the local file said `off`). With the
+relay on, `getTender` marked every GePNIC document BOTH `downloadable` and
+`fetchable`, and the drawer tests `downloadable` first — so each one rendered a
+plain download link, and the "Get document" dialog that actually works was
+unreachable. The plain link routes to the on-demand browser worker, which cannot
+retrieve a file the portal gates behind a verification code (verified live
+27 Nov 2026: an anonymous request returns the portal shell). So every GePNIC
+tender offered a download that could only error. `downloadable` now means
+strictly "we hold a copy, or we have a URL the proxy can fetch", and the gated
+documents go to the relay, which also copes with an ungated file. The decision
+is now one tested function, `documentActions`.
+
+**Enrichment reaching only GeM was not only a budget problem.** Production runs
+`ENRICH_ENABLED=false`, so the all-provider `enrich-tenders` job never runs at
+all. The only enrichment happening is the GeM-pinned call inside `crawl-gem`,
+which is gated on `GEM_ENRICH_MAX_DOCS` and ignores `ENRICH_ENABLED` entirely —
+that, not candidate ordering, is why all 10,745 records were GeM. The
+provider-interleaving fix above is still correct, but it changes nothing until
+`ENRICH_ENABLED=true`.
+
+**Two items from the audit were already correct on the server** and need no
+action: `CRAWLER_FETCH_DETAILS=on` with `CRAWLER_MAX_DETAILS=120`, and
+`DB_MIGRATE_ON_START=on` (so migrations do apply on boot — the audit's claim
+that they must be run by hand was true of the local file only).
+
+**Migration 024 is applied.** Built on 2026-11-28 with `CREATE INDEX
+CONCURRENTLY` (no lock on a live table; 7 indexes, 8–37 s each, all valid) and
+recorded in `schema_migrations` with the checksum `migrate.js` computes, so the
+next boot skips it rather than tripping the checksum guard. Measured immediately
+afterwards, with `ANALYZE tenders` run:
+
+| Query | Before | After |
+|---|---|---|
+| Result count | 17,778 ms | **121 ms** (index-only scan) |
+| One page of rows | 7,829 ms | **45 ms** (index scan, no sort) |
+| Page 5 (offset 80) | — | 42 ms |
+| Sort by newest / by value | full sort | **~0 ms** |
+| Facet: departments | 5,741 ms | **199 ms** |
+| Facet: states | ~5,700 ms | **164 ms** |
+
+About 54 s of database work per search became under 1 s, and a page change costs
+roughly 170 ms because the facet counts no longer re-run.
+
+**Still outstanding on the server (environment, not code):**
+
+- `ENRICH_ENABLED=false` → set `true`. `ENRICH_MAX_DOCS=1000` and
+  `ENRICH_INTERVAL_MINUTES=60` are already set, so the intent was clearly for it
+  to run.
+- `DIRECT_URL` is stored unmasked and contains the database password in
+  plaintext, unlike `DATABASE_URL` and `MIGRATION_DATABASE_URL` which are marked
+  secret. Mark it secret and rotate the password.
+- `DB_POOL_MAX=5` is tight: the HTTP API and the background crawl/enrichment jobs
+  share that pool. It mattered enormously while queries took seconds; now that
+  they take tens of milliseconds it is far less pressing, but 10–15 would leave
+  headroom (check the Supabase plan's connection limit first).
+- `CORS_ORIGINS` lists only `https://www.procure-brain.in`. The app is served
+  same-origin so nothing is broken, but the apex `https://procure-brain.in` is
+  absent where the local template had it.
+- Inert placeholders, harmless but misleading: `AZURE_TENANT_ID` /
+  `AZURE_CLIENT_ID` are all-zeros and `GRAPH_*` / `GRAPH_SENDER_MAILBOX` are
+  unused while `MAIL_TRANSPORT=smtp`; `META_PHONE_NUMBER_ID` is a placeholder;
+  `PGLITE_DIR` is unused under `DB_DRIVER=pg`.
+- `PRUNE_EXPIRED_ENABLED` is unset (so off), which is why ~45,800 of the 111,089
+  stored tenders are already closed. A deliberate decision so far; worth
+  revisiting as the catalogue grows.
+- `VITE_*` variables are read when `vite build` runs, not at runtime — they must
+  be present in the build environment, not only on the host.
