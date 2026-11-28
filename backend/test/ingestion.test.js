@@ -300,6 +300,91 @@ describe('ingestion admin API', () => {
     assert.ok(audit.body.events.some((e) => e.action === 'ingestion.run'));
   });
 
+  describe('enrichment review queue', () => {
+    // A figure the sanity checks refused is held back on purpose; before this
+    // queue existed it was read out of the document and then never shown to
+    // anyone, because only a count of such rows was reachable.
+    const held = async (over = {}) => ctx.db.withContext(SYSTEM, async (q) => {
+      const row = await q.one(
+        `INSERT INTO tenders (provider_id, source_id, title, status, estimated_value, emd_amount)
+         VALUES ('tenderbook', $1, 'Pipeline work', 'Open', $2, NULL) RETURNING id`,
+        [`rev-${Math.random().toString(36).slice(2, 9)}`, over.estimatedValue ?? null]
+      );
+      await q.query(
+        `INSERT INTO tender_enrichment (tender_id, status, doc_url, extractor_version, extracted)
+         VALUES ($1, 'review', 'http://portal.test/nit.pdf', 7, $2::jsonb)`,
+        [row.id, JSON.stringify({
+          emdAmount: { rupees: 50000, snippet: 'EMD : Rs. 50,000' },
+          decisions: { emdAmount: 'review' },
+          issues: ['emdAmount: EMD is 0.0% of value'],
+          ...over.extracted,
+        })]
+      );
+      return row.id;
+    });
+
+    it('is for platform administrators only', async () => {
+      assert.equal((await subscriber.get('/admin/ingestion/enrichment/review')).status, 403);
+    });
+
+    it('lists a held-back figure with the text it came from', async () => {
+      const id = await held();
+      const res = await platform.get('/admin/ingestion/enrichment/review');
+      assert.equal(res.status, 200);
+      const item = res.body.items.find((i) => String(i.tenderId) === String(id));
+      assert.ok(item, 'the held-back row is reachable');
+      assert.equal(item.extracted.emdAmount.rupees, 50000);
+      assert.match(item.extracted.emdAmount.snippet, /50,000/);
+      assert.deepEqual(item.pending, ['emdAmount'], 'only a still-empty, still-refused field is actionable');
+    });
+
+    it('writes the figure on accept and audits it', async () => {
+      const id = await held();
+      const res = await platform.post(`/admin/ingestion/enrichment/review/${id}`).send({ decision: 'accept' });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.written, ['emdAmount']);
+      const row = await ctx.db.withContext(SYSTEM, (q) =>
+        q.one('SELECT emd_amount, emd_status FROM tenders WHERE id = $1', [id]));
+      assert.equal(Number(row.emd_amount), 50000);
+      assert.equal(row.emd_status, 'present');
+      const led = await ctx.db.withContext(SYSTEM, (q) =>
+        q.one('SELECT status, fields_filled FROM tender_enrichment WHERE tender_id = $1', [id]));
+      assert.equal(led.status, 'filled');
+      assert.ok(led.fields_filled.includes('emdAmount'));
+      const audit = await platform.get('/admin/audit?limit=20');
+      assert.ok(audit.body.events.some((e) => e.action === 'enrichment.review.accept'));
+    });
+
+    it('never overwrites a figure the source published in the meantime', async () => {
+      const id = await held();
+      await ctx.db.withContext(SYSTEM, (q) =>
+        q.query('UPDATE tenders SET emd_amount = 12345 WHERE id = $1', [id]));
+      const res = await platform.post(`/admin/ingestion/enrichment/review/${id}`).send({ decision: 'accept' });
+      assert.equal(res.status, 400, 'nothing is left open on this tender');
+      const row = await ctx.db.withContext(SYSTEM, (q) =>
+        q.one('SELECT emd_amount FROM tenders WHERE id = $1', [id]));
+      assert.equal(Number(row.emd_amount), 12345);
+    });
+
+    it('dismisses a wrong reading without writing anything', async () => {
+      const id = await held();
+      const res = await platform.post(`/admin/ingestion/enrichment/review/${id}`).send({ decision: 'dismiss' });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.written, []);
+      const row = await ctx.db.withContext(SYSTEM, (q) =>
+        q.one('SELECT emd_amount FROM tenders WHERE id = $1', [id]));
+      assert.equal(row.emd_amount, null);
+      const led = await ctx.db.withContext(SYSTEM, (q) =>
+        q.one('SELECT status FROM tender_enrichment WHERE tender_id = $1', [id]));
+      assert.equal(led.status, 'no_fields', 'it leaves the queue rather than being re-offered');
+    });
+
+    it('404s for a tender that is not awaiting review', async () => {
+      const res = await platform.post('/admin/ingestion/enrichment/review/99999999').send({ decision: 'accept' });
+      assert.equal(res.status, 404);
+    });
+  });
+
   it('reports field coverage per provider, so a blank can be told from a gap', async () => {
     const res = await platform.get('/admin/ingestion/coverage');
     assert.equal(res.status, 200);

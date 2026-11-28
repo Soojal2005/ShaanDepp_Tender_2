@@ -99,6 +99,35 @@ const GEM_LABELS = {
   tenderFee: LABELS.tenderFee,
 };
 
+// GeM states the EMD position in its "EMD Detail" block in one of two ways: as
+// an amount ("EMD Amount 20000"), or as a plain declaration that none is wanted
+// ("EMD Detail ... /Required No"). Only the amount was ever read, so a bid whose
+// document says in as many words that no EMD is required ended up showing
+// "Not Disclosed by Department" -- which is not what the document says, and
+// tells a bidder nothing. Verified against live bid documents on 28 Nov 2026:
+// of nine sampled bids six carried this form, and on the live database three in
+// four of the GeM bids already enriched had come away with no EMD figure
+// (2,686 of 10,380), so this is the common case rather than an edge one.
+//
+// The block has to be delimited, because the ePBG block that follows it carries
+// a "/Required No" row of its own; without the cut every bid would look
+// EMD-free. The cut is the ePBG heading in either script -- the Hindi token
+// comes first in the extracted text, and the Devanagari in these PDFs is
+// mangled by the text layer, so both spellings are tried.
+const GEM_EMD_BLOCK = /EMD\s+Detail([\s\S]{0,400}?)(?:ePBG|ईपीबीजी|$)/i;
+const REQUIRED_NO = /Required\s*[:\-]?\s*No\b/i;
+
+/**
+ * True when a GeM bid document states that no EMD is required, rather than
+ * simply omitting the figure. Only meaningful for a GeM document.
+ * @param {string} text extracted PDF text
+ */
+export function gemEmdNotRequired(text) {
+  if (!text || !GEM_DOCUMENT.test(text)) return false;
+  const block = text.match(GEM_EMD_BLOCK);
+  return Boolean(block && REQUIRED_NO.test(block[1]));
+}
+
 /** Find the money value attached to one label within the given text. */
 function findField(text, patterns) {
   for (const label of patterns) {
@@ -128,15 +157,22 @@ function findField(text, patterns) {
 
 /**
  * @param {string} text extracted PDF text
- * @returns {{ estimatedValue, emdAmount, tenderFee, matched: number }}
- *   each field is `{ rupees, unit, label, snippet }` or null.
+ * @returns {{ estimatedValue, emdAmount, tenderFee, emdNotRequired: boolean, matched: number }}
+ *   each money field is `{ rupees, unit, label, snippet }` or null. `matched`
+ *   counts what the document actually stated, so an explicit "no EMD required"
+ *   counts as a reading rather than as nothing found.
  */
 export function extractTenderFields(text) {
-  if (!text || typeof text !== 'string') return { estimatedValue: null, emdAmount: null, tenderFee: null, matched: 0 };
+  if (!text || typeof text !== 'string') {
+    return { estimatedValue: null, emdAmount: null, tenderFee: null, emdNotRequired: false, matched: 0 };
+  }
   const labels = GEM_DOCUMENT.test(text) ? GEM_LABELS : LABELS;
   const estimatedValue = findField(text, labels.estimatedValue);
   const emdAmount = findField(text, labels.emdAmount);
   const tenderFee = findField(text, labels.tenderFee);
-  const matched = [estimatedValue, emdAmount, tenderFee].filter(Boolean).length;
-  return { estimatedValue, emdAmount, tenderFee, matched };
+  // Only when no figure was found: an amount is the stronger statement, and a
+  // bid that names one also carries the ePBG "/Required No" row nearby.
+  const emdNotRequired = !emdAmount && gemEmdNotRequired(text);
+  const matched = [estimatedValue, emdAmount, tenderFee].filter(Boolean).length + (emdNotRequired ? 1 : 0);
+  return { estimatedValue, emdAmount, tenderFee, emdNotRequired, matched };
 }

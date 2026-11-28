@@ -121,7 +121,7 @@ export default {
   tender: {
     view: 'View details', watch: 'Add to watchlist', unwatch: 'Remove from watchlist', watched: 'On watchlist',
     deadline: 'Deadline', published: 'Published', opening: 'Opening', prebid: 'Pre-bid meeting',
-    estimated: 'Estimated value', emd: 'EMD', fee: 'Tender fee', free: 'Free', exempted: 'Exempted',
+    estimated: 'Estimated value', emd: 'EMD', fee: 'Tender fee', free: 'Free', exempted: 'Not required',
     type: 'Type', closed: 'Closed', closesIn: 'Closes in {n}', closesToday: 'Closes today', daysShort: '{n}d', hoursShort: '{n}h',
     overview: 'Overview', boq: 'BOQ', terms: 'Eligibility & terms', documents: 'Documents', corrigenda: 'Corrigenda',
     description: 'Description', noDescription: 'The source did not provide a description.',

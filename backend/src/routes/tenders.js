@@ -138,13 +138,31 @@ export function tendersRoutes({ limiters } = {}) {
           title: t.title, department: t.department ?? '',
           state: t.state ?? '', city: t.city ?? '', category: t.category ?? '', type: t.tender_type ?? '',
           value: figure(t.estimated_value),
-          emd: t.emd_status === 'exempted' ? 'Exempted' : figure(t.emd_amount),
+          emd: t.emd_status === 'exempted' ? 'Not required' : figure(t.emd_amount),
           fee: figure(t.tender_fee), published: t.publish_date ?? '', deadline: t.submission_deadline ?? '',
           opening: t.opening_date ?? '', status: t.status, link: t.source_url ?? '',
         }).commit();
       }
       ws.commit();
       await wb.commit();
+    })
+  );
+
+  // The filter panel's counts, on their own request.
+  //
+  // These are five GROUP BY aggregates over the whole matching set. They depend
+  // only on the filters, never on which page is being read, yet `facets=1` was
+  // sent with every search -- so paging, and every debounced keystroke, paid for
+  // them again. Separating them means the result list renders as soon as it is
+  // ready instead of waiting behind the counts, and a page change costs nothing
+  // extra. `facets=1` on the search route still works, for any caller that
+  // wants both in one round trip.
+  r.get(
+    '/facets',
+    asyncHandler(async (req, res) => {
+      const filters = parseFilters(req.query);
+      const facets = await withUserDb(req, (q) => tenderFacets(q, filters, { orgId: req.auth.user.orgId }));
+      res.json({ facets });
     })
   );
 

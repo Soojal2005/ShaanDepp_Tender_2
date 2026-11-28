@@ -201,6 +201,91 @@ const COVERAGE_COLS = [
   ['Delivery', 'delivery_terms'], ['Penalty', 'penalty_terms'], ['Documents', 'documents'],
 ];
 
+const FIGURE_LABEL = { estimatedValue: 'Estimated value', emdAmount: 'EMD', tenderFee: 'Tender fee' };
+const rupees = (n) => (n == null ? '-' : `₹${Number(n).toLocaleString('en-IN')}`);
+
+/**
+ * Figures read out of a tender document that failed their sanity check.
+ *
+ * The pipeline deliberately refuses to write a number it cannot vouch for, but
+ * until now nothing could see what it had held back, so those figures were read
+ * and then lost. This is where they get a decision.
+ */
+function EnrichmentReview() {
+  const toast = useToast();
+  const queue = useAsync(() => api.get('/admin/ingestion/enrichment/review'), []);
+  const [busy, setBusy] = useState(null);
+
+  const decide = async (tenderId, decision, fields) => {
+    setBusy(tenderId);
+    try {
+      const r = await api.post(`/admin/ingestion/enrichment/review/${tenderId}`, { decision, fields });
+      toast.success(decision === 'accept'
+        ? `Written: ${(r.written ?? []).map((f) => FIGURE_LABEL[f]).join(', ') || 'nothing'}`
+        : 'Dismissed');
+      queue.reload();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (queue.loading && !queue.data) return <Card title="Figures awaiting review"><Loading /></Card>;
+  if (queue.error && !queue.data) return <Card title="Figures awaiting review"><ErrorNote error={queue.error} onRetry={queue.reload} /></Card>;
+  const items = queue.data.items ?? [];
+
+  return (
+    <Card title="Figures awaiting review" flush
+      actions={<Button size="sm" variant="outline" onClick={queue.reload}><RefreshCw size={13} />Refresh</Button>}>
+      <p className="cell-sub" style={{ padding: '0 16px' }}>
+        A figure read from a tender document that did not pass its plausibility check, so it was not written. Each one
+        is shown with the text it came from. Accepting writes it to the tender; dismissing records that the reading was
+        wrong. A column the source has published in the meantime is never overwritten.
+      </p>
+      {items.length === 0 ? <Empty title="Nothing awaiting review" /> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr><th>Tender</th><th>Read from the document</th><th>Why it was held back</th><th /></tr>
+            </thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it.tenderId}>
+                  <td style={{ maxWidth: 300 }}>
+                    <div className="cell-title">{it.title}</div>
+                    <div className="cell-sub">{it.providerId}{it.tenderNo ? ` · ${it.tenderNo}` : ''} · {formatDateTime(it.processedAt)}</div>
+                    {it.docUrl && <a className="cell-sub" href={it.docUrl} target="_blank" rel="noopener noreferrer">source document</a>}
+                  </td>
+                  <td style={{ maxWidth: 340 }}>
+                    {Object.entries(it.extracted).filter(([, v]) => v).map(([field, v]) => (
+                      <div key={field} style={{ marginBottom: 4 }}>
+                        <b>{FIGURE_LABEL[field]}:</b> <span className="tabular-nums">{rupees(v.rupees)}</span>
+                        {it.current[field] != null && <span className="cell-sub"> · already {rupees(it.current[field])}</span>}
+                        {!it.pending.includes(field) && it.current[field] == null && <span className="cell-sub"> · accepted by the checks</span>}
+                        {v.snippet && <div className="cell-sub" style={{ fontFamily: 'monospace', fontSize: 11 }}>{v.snippet}</div>}
+                      </div>
+                    ))}
+                  </td>
+                  <td className="cell-sub" style={{ maxWidth: 240 }}>{(it.issues ?? []).join('; ') || '-'}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <Button size="sm" disabled={busy === it.tenderId || it.pending.length === 0}
+                      onClick={() => decide(it.tenderId, 'accept', it.pending)}>
+                      <CheckCircle2 size={13} />Accept
+                    </Button>{' '}
+                    <Button size="sm" variant="outline" disabled={busy === it.tenderId}
+                      onClick={() => decide(it.tenderId, 'dismiss')}>Dismiss</Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function Coverage() {
   const cov = useAsync(() => api.get('/admin/ingestion/coverage'), []);
   if (cov.loading && !cov.data) return <Card title="Field coverage by source"><Loading /></Card>;
@@ -346,6 +431,7 @@ export default function Ingestion() {
       )}
 
       <Coverage />
+      <EnrichmentReview />
 
       {backfill && <BackfillModal onClose={() => setBackfill(false)} onStarted={(m) => { setBackfill(false); toast.success(m); setTimeout(status.reload, 1500); }} />}
     </>

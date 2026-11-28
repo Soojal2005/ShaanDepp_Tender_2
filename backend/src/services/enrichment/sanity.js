@@ -13,6 +13,14 @@ const BOUNDS = {
 // EMD is almost always a small fraction of the estimated cost. Outside this
 // band the pair is suspicious (we likely attached the wrong number to one).
 const EMD_RATIO = [0.001, 0.12]; // 0.1% .. 12%
+// ...but the lower end of that band cannot be applied as a pure ratio. Indian
+// departments routinely CAP the EMD on a large tender in absolute terms, so a
+// genuine EMD of a few lakh against a several-hundred-crore estimate sits far
+// below 0.1% and was being refused as implausible. The floor is therefore the
+// LESSER of 0.1% of the estimate and this absolute figure: a capped EMD on a
+// big tender passes, while a 1-crore tender whose "EMD" reads as a few hundred
+// rupees (usually the tender fee picked up by mistake) is still held back.
+const EMD_ABSOLUTE_FLOOR = 20_000;
 
 const inBounds = (v, [lo, hi]) => v !== null && v !== undefined && v >= lo && v <= hi;
 
@@ -41,12 +49,18 @@ export function assessFields(extracted, ctx = {}) {
     if (!inBounds(emd, BOUNDS.emdAmount)) {
       mark('emdAmount', false, 'outside plausible range');
     } else {
-      // Cross-check against a value if we have one (extracted takes precedence
-      // over the listing value for the ratio test).
-      const basis = extracted.estimatedValue?.rupees ?? ctx.knownEstimatedValue ?? null;
+      // Cross-check against a value if we have one. The extracted value takes
+      // precedence over the listing's -- but ONLY if it passed its own checks.
+      // Using a figure we had just judged implausible as the yardstick meant one
+      // bad read disqualified the EMD beside it, so a single misread estimate
+      // cost us both numbers.
+      const extractedValueTrusted = extracted.estimatedValue && decisions.estimatedValue === 'fill';
+      const basis = (extractedValueTrusted ? extracted.estimatedValue.rupees : null)
+        ?? ctx.knownEstimatedValue ?? null;
       if (basis) {
         const ratio = emd / basis;
-        mark('emdAmount', ratio >= EMD_RATIO[0] && ratio <= EMD_RATIO[1], `EMD is ${(ratio * 100).toFixed(1)}% of value`);
+        const floor = Math.min(basis * EMD_RATIO[0], EMD_ABSOLUTE_FLOOR);
+        mark('emdAmount', emd >= floor && ratio <= EMD_RATIO[1], `EMD is ${(ratio * 100).toFixed(1)}% of value`);
       } else {
         mark('emdAmount', true); // in absolute bounds, nothing to cross-check
       }

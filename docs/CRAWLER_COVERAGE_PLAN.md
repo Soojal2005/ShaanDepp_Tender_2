@@ -438,3 +438,141 @@ does not:
 | CPWD | 648 | 93%, from the listing |
 | POWERGRID | 160 | captured from the detail page |
 | ISRO / HPCL / BPCL / Bihar | 1,417 | verified: the portal publishes none |
+
+---
+
+## Field + performance audit against production, 28 November 2026
+
+Prompted by three reports from the live site: some download buttons do nothing,
+pages load very slowly, and documents that state an EMD still show no EMD. Every
+finding below was measured against the production database and, where it
+concerns a document, against the live file — nothing here is inferred from the
+code alone.
+
+**Catalogue at the time of the audit:** 111,089 tenders, 65,261 open. GeM is
+41,613 of the open rows (64%) and 41,613 of the 47,750 document URLs (87%).
+
+### 1. "Documents contain an EMD but the tender shows none"
+
+The dominant cause is a GeM document form we were not reading. A GeM bid states
+its EMD position one of two ways:
+
+```
+EMD Detail ... EMD Amount 20000          <- read correctly
+EMD Detail ... /Required No              <- read as nothing at all
+```
+
+Of nine live bid documents sampled, **six carried the second form**. The column
+stayed NULL and the dossier said "Not Disclosed by Department" — about a document
+that answers the question in as many words. Fixed in
+`enrichment/fields.js` (`gemEmdNotRequired`) + `runner.js`: the declaration is
+recorded through `emd_status = 'exempted'`, which the dossier and the Excel
+export already render. Extractor version 6 → 7, so every tender already
+processed is revisited. The EMD block is cut at the ePBG heading, because the
+ePBG block that follows carries a `/Required No` row of its own.
+
+The label for that state now reads **"Not required"** rather than "Exempted":
+`exempted` had never been set on a single row, and on GeM "EMD exemption" is a
+separate, bidder-specific clause, so reusing that word would have been
+ambiguous. This is the one user-facing copy change in this pass.
+
+**Second cause — the review queue was invisible.** A figure failing its sanity
+check is recorded as `review` and deliberately not written. Nothing could see
+that queue; only a count on the coverage card. Two defects also made it catch
+good figures:
+
+- a rejected estimated value was still used as the yardstick for the EMD beside
+  it, so one bad read cost both numbers;
+- the 0.1% ratio floor refused EMDs that departments legitimately **cap** in
+  absolute terms on large tenders. The floor is now the lesser of 0.1% of the
+  estimate and ₹20,000, which still catches a tender fee misread as an EMD.
+
+Admin → Data feeds now has **Figures awaiting review** (`GET`/`POST
+/admin/ingestion/enrichment/review`), showing each held-back figure with the text
+it came from, and accepting or dismissing it. Accepting never overwrites a column
+the source has published since.
+
+**Third cause — one provider was taking the whole enrichment budget.** All
+10,745 enrichment records were GeM. Not one POWERGRID or ISRO document had ever
+been read, although both publish fetchable PDFs, because candidates were ordered
+by deadline alone and GeM's 41,600 bids filled every slot of every run.
+Candidate selection now interleaves providers by per-provider rank: a 40-document
+budget went from 40 GeM to gem 13 / isro 12 / powergrid 12 / tamilnadu 3. A run
+pinned to one provider (the GeM job) is unaffected.
+
+**Fourth cause — detail capture was off in production.** `.env.production` had
+`CRAWLER_FETCH_DETAILS=off` and `CRAWLER_MAX_DETAILS=60`, against a code default
+of on/120 and against Phase A above, which states it is on. The GePNIC detail
+page is the only public source of EMD / estimated value / fee / category for
+those ~50 portals, and `.env.example` warns in as many words that turning it off
+makes the dossier show "Not Disclosed by Department" for every new tender. Set
+back to `on` / `120`. **`.env.production` is gitignored — the server's own copy
+must be changed too, this commit cannot do it.**
+
+### 2. "Some download buttons are not working"
+
+No broken download was found. Every document URL in the database was fetched
+through the proxy's own allowlist and signature checks and served correctly:
+
+| Provider | Docs with a URL | Live check |
+|---|---|---|
+| GeM | 41,613 | 200, `application/pdf`, ~120 KB |
+| POWERGRID | 176 | 200, real zip (`PK\x03\x04`) |
+| ISRO | 96 | 200, `application/pdf` |
+| Tamil Nadu | 3 | 200, `application/pdf` |
+
+What users are seeing is the **absence** of a button, not a broken one: every
+GePNIC portal stores its documents with no URL by design (the file is
+CAPTCHA-gated), and `GEPNIC_SESSION_ENABLED=off` in production also hides the
+"Get document" relay button — the one path built to let a person answer the
+portal's own verification code. The relay (`services/gepnic/relay.js`,
+`DocumentChallenge.jsx`, three endpoints) is therefore dead code in production.
+**Left off by the owner's decision in this pass**; turning it on is what would
+give those ~23,600 non-GeM open tenders a working document action.
+
+### 3. "Data load is very slow"
+
+Measured per search request on the live database, before any change:
+
+| Query | Time |
+|---|---|
+| `count(*)` for the result total | **17.8 s** (sequential scan) |
+| One page of rows, old sort | 7.8 s |
+| One page of rows, rewritten sort | 4.6 s (no new index yet) |
+| One facet count — and there are five | 5.7 s each |
+
+≈ 54 s of database work for one search. Three causes, all fixed:
+
+- **No index could serve any sort.** The default `deadline` sort led with the
+  expression `(submission_deadline IS NULL)`, which nothing indexes; `published`
+  asked for `DESC NULLS LAST` against a `DESC` (nulls-first) index; `value`
+  asked for descending against an ascending index. Every search sorted its whole
+  matching set. The orders are now spelled the way an index can read them.
+- **Nothing indexed `tenders.status`,** which every search but "all statuses"
+  filters on — hence the 17.8 s count. Migration **024** adds one composite per
+  sort and per facet column, each leading with `status`.
+- **The five facet counts ran on every request,** including every page click and
+  every debounced keystroke, though they depend only on the filters. They now
+  have their own endpoint (`GET /tenders/facets`) and their own cache key, so
+  paging costs nothing extra and the result list no longer waits behind them.
+  `facets=1` on the search route still works for any caller that wants both.
+- The frontend also never cancelled a superseded search: `useAsync` aborted, but
+  the loader ignored the signal, so every keystroke left another expensive query
+  running to completion for nobody. The signal is now forwarded.
+
+Migration 024 is **not applied** by this commit — `DB_MIGRATE_ON_START=off` in
+production, so it has to be run by hand. Migrations run inside a transaction
+here, so its `CREATE INDEX` takes a brief exclusive lock on `tenders`; creating
+the same indexes with `CREATE INDEX CONCURRENTLY` first makes the migration a
+no-op.
+
+### What is *not* a bug (verified, so it is not re-investigated)
+
+- **Bihar** publishes no money on its listing: `getTenderList` returns
+  `currentpacamt: null` on all 907 rows and carries no EMD or fee field.
+- **HPCL / BPCL** public tables carry no value, EMD or fee, and no documents.
+- **nProcure (Gujarat)** documents are stored without a URL on purpose: the
+  portal serves an incomplete certificate chain, so the proxy could not fetch
+  them. Asserted in `crawler.nprocure.test.js`.
+- Migrations 001–023 are all applied in production; the trigram indexes from 022
+  do exist.

@@ -168,3 +168,38 @@ test('returns nulls when nothing matches', () => {
   assert.equal(f.tenderFee, null);
   assert.equal(f.matched, 0);
 });
+
+// --- GeM's "no EMD required" declaration -------------------------------------
+// Taken from the live bid documents (28 Nov 2026). GeM writes the EMD position
+// one of two ways: an amount, or a "/Required No" row. The ePBG block that
+// follows carries its own "/Required No", which is why the EMD block is cut at
+// the ePBG heading -- in the extracted text the Hindi token comes first.
+const GEM_NO_EMD = `${GEM_ID}
+ईएमड ववरण /EMD Detail आवQयकता /Required No ईपीबीजी ईपीबीजी ववरण ववरण /ePBG Detail आवQयकता /Required No
+Estimated Bid Value indicated above is being declared solely for the purpose of guidance.`;
+
+const GEM_WITH_EMD = `${GEM_ID}
+ईएमड ववरण /EMD Detail 2 / 10 EMD Amount 20000 ईपीबीजी ववरण /ePBG Detail आवQयकता /Required No
+ePBG Percentage(%) 5.00`;
+
+test('reads a GeM bid that states no EMD is required', () => {
+  const f = extractTenderFields(GEM_NO_EMD);
+  assert.equal(f.emdAmount, null);
+  assert.equal(f.emdNotRequired, true);
+  // It counts as something the document said, so the run is not recorded as
+  // "no fields found" and the tender stops claiming nothing was disclosed.
+  assert.equal(f.matched, 1);
+});
+
+test('does not mistake the ePBG "Required No" for the EMD one', () => {
+  const f = extractTenderFields(GEM_WITH_EMD);
+  assert.equal(f.emdAmount.rupees, 20000);
+  assert.equal(f.emdNotRequired, false, 'an amount is the stronger statement');
+});
+
+test('only reads the no-EMD declaration out of a GeM document', () => {
+  // The same wording in a non-GeM document is not GeM's fixed template, so it
+  // is not treated as one.
+  const f = extractTenderFields('EMD Detail /Required No');
+  assert.equal(f.emdNotRequired, false);
+});

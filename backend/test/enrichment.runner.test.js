@@ -251,4 +251,70 @@ describe('tender PDF enrichment runner', () => {
     const items = await ctx.db.withContext(SYSTEM, (q) => q.many('SELECT item_name FROM tender_boq_items WHERE tender_id = $1', [id]));
     assert.deepEqual(items.map((i) => i.item_name), ['Captured earlier']);
   });
+  it('records a GeM bid that states no EMD is required', async () => {
+    const id = await tenderWithDoc(ctx.db, { docName: 'Bid document GEM/2026/B/5550001' });
+    const NO_EMD = [
+      'बड सं?या / Bid Number : GEM/2026/B/5550001',
+      'ईएमड ववरण /EMD Detail आवQयकता /Required No',
+      'ईपीबीजी ववरण /ePBG Detail आवQयकता /Required No',
+    ].join(' ');
+    await runEnrichment(ctx.db, opts({ extractText: fakeText(NO_EMD) }));
+    const row = await money(ctx.db, id);
+    // No figure to write, but the document's answer is recorded, so the dossier
+    // says "Not required" instead of claiming the department disclosed nothing.
+    assert.equal(row.emd_amount, null);
+    assert.equal(row.emd_status, 'exempted');
+    const led = await ledger(ctx.db, id);
+    assert.equal(led.status, 'filled');
+    assert.ok(led.fields_filled.includes('emdStatus'));
+  });
+});
+
+// Its own database, so only this test's tenders are candidates and the budget
+// split can be asserted exactly.
+describe('enrichment budget across providers', () => {
+  let ctx;
+  before(async () => { ctx = await makeContext(); });
+  after(async () => { await ctx.close(); });
+
+  it('shares the run budget between providers instead of giving it all to one', async () => {
+    // The live shape: one provider dwarfs the rest. Ordering candidates purely
+    // by deadline gave it every slot of every run, so no other provider's
+    // document was ever read -- measured on production, all 10,745 enrichment
+    // records were GeM while POWERGRID and ISRO had fetchable PDFs untouched.
+    const mk = (provider, n) => ctx.db.withContext(SYSTEM, async (q) => {
+      await q.query(
+        `INSERT INTO providers (id, name, type, sync_frequency_minutes) VALUES ($1, $1, 'central_portal', 0)
+         ON CONFLICT (id) DO NOTHING`, [provider]);
+      for (let i = 0; i < n; i++) {
+        const row = await q.one(
+          `INSERT INTO tenders (provider_id, source_id, title, status, has_documents, submission_deadline)
+           VALUES ($1, $2, 'Work', 'Open', true, now() + make_interval(hours => $3)) RETURNING id`,
+          [provider, `${provider}-fair-${i}`, i + 1]
+        );
+        await q.query('INSERT INTO tender_documents (tender_id, name, url) VALUES ($1,$2,$3)',
+          [row.id, 'NIT Document', `http://portal.test/${provider}-${i}.pdf`]);
+      }
+    });
+    // "bulky" also holds the four soonest deadlines, so a deadline-only order
+    // would spend the whole budget on it.
+    await mk('bulky', 8);
+    await mk('small', 2);
+
+    await runEnrichment(ctx.db, {
+      requestDelayMs: 0,
+      maxDocs: 4,
+      fetchPdf: async () => ({ ok: true, buffer: Buffer.from('x'), checksum: 'c', bytes: 1, contentType: 'application/pdf' }),
+      extractText: async () => ({ text: 'nothing parseable here', hasText: true, pages: 1, totalPages: 1 }),
+    });
+
+    const rows = await ctx.db.withContext(SYSTEM, (q) => q.many(
+      `SELECT t.provider_id, count(*)::int AS n
+         FROM tender_enrichment e JOIN tenders t ON t.id = e.tender_id
+        GROUP BY t.provider_id ORDER BY t.provider_id`));
+    const byProvider = Object.fromEntries(rows.map((r) => [r.provider_id, r.n]));
+    assert.equal(Object.values(byProvider).reduce((a, b) => a + b, 0), 4, 'the budget was spent');
+    assert.equal(byProvider.small, 2, 'the smaller provider cleared rather than being starved');
+    assert.equal(byProvider.bulky, 2);
+  });
 });

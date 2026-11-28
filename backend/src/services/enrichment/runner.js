@@ -54,7 +54,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // v6: merges the three term readers per COLUMN rather than taking only the
 // first that matched, so a column absent from one template is filled from the
 // document's own prose. Every tender processed earlier is worth another pass.
-export const EXTRACTOR_VERSION = 6;
+// v7: reads a GeM document's "EMD Detail ... /Required No" as the statement it
+// is -- no EMD is required -- instead of leaving the column NULL and letting the
+// dossier claim the department disclosed nothing. On a live sample of nine bids
+// six carried this form, so every tender processed at v6 or earlier is worth
+// revisiting.
+export const EXTRACTOR_VERSION = 7;
 
 /**
  * Choose the document most likely to be the tender notice (NIT).
@@ -79,7 +84,8 @@ export function pickDocument(docs) {
 }
 
 const CANDIDATES_SQL = `
-  SELECT t.id, t.estimated_value, t.emd_amount, t.tender_fee,
+  SELECT t.id, t.provider_id, t.submission_deadline,
+         t.estimated_value, t.emd_amount, t.emd_status, t.tender_fee,
          t.eligibility_summary, t.payment_terms, t.delivery_terms, t.penalty_terms,
          t.boq_text,
          e.extractor_version AS e_version, e.status AS e_status,
@@ -106,9 +112,31 @@ const CANDIDATES_SQL = `
      AND ($1::text IS NULL OR t.provider_id = $1)
      AND (e.tender_id IS NULL
           OR e.extractor_version < $2
-          OR (e.status = 'failed' AND e.attempts < 3))
-   ORDER BY t.submission_deadline ASC NULLS LAST
+          OR (e.status = 'failed' AND e.attempts < 3))`;
+
+// Take the run's budget a slice at a time from each provider that has work,
+// rather than simply the soonest-closing candidates overall.
+//
+// Ordering purely by deadline hands the entire budget to whichever provider has
+// the most candidates. GeM has ~41,600 open bids against a few hundred for every
+// other source combined, so its bids filled every slot of every run: measured on
+// the live database, all 10,745 enrichment records were GeM and not one
+// POWERGRID or ISRO document had ever been read, though both publish fetchable
+// PDFs. Interleaving by per-provider rank clears the small providers almost
+// immediately while GeM still takes the bulk of the budget, because once the
+// others run out of candidates the remaining slices are all its own.
+const ORDER_FAIR = `
+   ORDER BY rn ASC, submission_deadline ASC NULLS LAST
    LIMIT $3`;
+
+/** @param {boolean} fair interleave providers (a run covering all of them) */
+export const candidatesSql = (fair) => (fair
+  ? `SELECT * FROM (
+       SELECT c.*, row_number() OVER (
+                PARTITION BY c.provider_id ORDER BY c.submission_deadline ASC NULLS LAST) AS rn
+         FROM (${CANDIDATES_SQL}) c
+     ) z ${ORDER_FAIR}`
+  : `${CANDIDATES_SQL} ORDER BY t.submission_deadline ASC NULLS LAST LIMIT $3`);
 
 /**
  * @param db database from createDatabase()
@@ -134,7 +162,10 @@ export async function runEnrichment(db, opts = {}) {
     fetchOpts = { maxBytes: cfg.maxBytes, timeoutMs: cfg.timeoutMs, userAgent: cfg.userAgent },
   } = opts;
 
-  const candidates = await db.withContext(SYSTEM, (q) => q.many(CANDIDATES_SQL, [providerId, extractorVersion, maxDocs]));
+  // Interleaving only matters when the run covers every provider; a run pinned
+  // to one has nothing to share the budget with.
+  const candidates = await db.withContext(SYSTEM, (q) =>
+    q.many(candidatesSql(!providerId), [providerId, extractorVersion, maxDocs]));
   const totals = { considered: candidates.length, downloaded: 0, fromStore: 0, boqFilled: 0, corrigendaFromDocs: 0, filled: 0, review: 0, noFields: 0, noText: 0, noDoc: 0, failed: 0, skipped: 0 };
 
   for (const t of candidates) {
@@ -231,6 +262,12 @@ export async function runEnrichment(db, opts = {}) {
       }
 
       const { decisions, issues } = assess(extracted, { knownEstimatedValue: t.estimated_value });
+      // A document that states no EMD is required has told us the EMD position,
+      // and saying "Not Disclosed by Department" about it is simply wrong. There
+      // is no figure to sanity-check, so this needs no decision from `assess`:
+      // it is recorded through the status column the schema already has for it.
+      const emdExempt = extracted.emdNotRequired === true
+        && t.emd_amount == null && t.emd_status !== 'exempted';
       // Only fill a column that is currently NULL and whose extracted value passed.
       // The money fields go through the sanity checks; the term fields are plain
       // label reads with no number to misjudge, so they only need the NULL guard.
@@ -245,6 +282,7 @@ export async function runEnrichment(db, opts = {}) {
         boqText: t.boq_text == null && boq.items.length ? boq.text : null,
       };
       const fieldsFilled = Object.entries(fill).filter(([, v]) => v != null).map(([k]) => k);
+      if (emdExempt) fieldsFilled.push('emdStatus');
       const status = issues.length ? 'review' : (fieldsFilled.length ? 'filled' : 'no_fields');
 
       await db.withContext(SYSTEM, async (q) => {
@@ -253,7 +291,12 @@ export async function runEnrichment(db, opts = {}) {
             `UPDATE tenders SET
                estimated_value = COALESCE(estimated_value, $2),
                emd_amount = COALESCE(emd_amount, $3),
-               emd_status = CASE WHEN emd_amount IS NULL AND $3 IS NOT NULL THEN 'present' ELSE emd_status END,
+               emd_status = CASE
+                 WHEN emd_amount IS NULL AND $3 IS NOT NULL THEN 'present'
+                 -- The document said no EMD is required. Only ever applied to a
+                 -- row that still has no figure, so a real amount always wins.
+                 WHEN emd_amount IS NULL AND $10 THEN 'exempted'
+                 ELSE emd_status END,
                tender_fee = COALESCE(tender_fee, $4),
                eligibility_summary = COALESCE(eligibility_summary, $5),
                payment_terms = COALESCE(payment_terms, $6),
@@ -264,7 +307,7 @@ export async function runEnrichment(db, opts = {}) {
              WHERE id = $1`,
             [t.id, fill.estimatedValue, fill.emdAmount, fill.tenderFee,
               fill.eligibilitySummary, fill.paymentTerms, fill.deliveryTerms, fill.penaltyTerms,
-              fill.boqText]
+              fill.boqText, emdExempt]
           );
         }
         // The line items themselves. Replaced wholesale, because they come from

@@ -204,8 +204,17 @@ function buildWhere(filters, { userId = null, orgId = null, omit = null } = {}) 
   return { params, where: where.length ? where.join(' AND ') : 'TRUE', rank: rankParts.length ? rankParts.join(' + ') : null };
 }
 
+// Each of these is written so an index can actually serve it -- see migration
+// 024, which carries one composite per sort.
+//
+// `deadline` used to lead with `(t.submission_deadline IS NULL)`. That orders
+// identically to `ASC NULLS LAST` (false sorts before true, and ASC already puts
+// nulls last), but it is an EXPRESSION, and no index exists on it -- so the
+// planner had to sort the whole matching set on every search of a 65,000-row
+// open catalogue. Spelling the same order the way the index is built lets it be
+// read straight off the index instead.
 const SORTS = {
-  deadline: '(t.submission_deadline IS NULL), t.submission_deadline ASC, t.id DESC',
+  deadline: 't.submission_deadline ASC NULLS LAST, t.id DESC',
   published: 't.publish_date DESC NULLS LAST, t.id DESC',
   value: 't.estimated_value DESC NULLS LAST, t.id DESC',
 };
@@ -254,7 +263,10 @@ export const listView = (r) => ({
 
 const WATCH = (p) => `EXISTS (SELECT 1 FROM watchlist_items w WHERE w.tender_id = t.id AND w.user_id = ${p}) AS watchlisted`;
 
-const PDF_RE = /.pdf(?:$|[?#])/i;
+// The dot is escaped: unescaped, `.pdf` is "any character then pdf", so a
+// document named "Specpdf" counted as a PDF and could become the drawer's
+// "Download PDF" button ahead of the real notice.
+const PDF_RE = /\.pdf(?:$|[?#])/i;
 /** Whether a stored tender document is a PDF (by its name or URL, or a PDF-only portal). */
 export function isPdfDocument(doc, providerId) {
   return PDF_RE.test(String(doc.name ?? '').trim()) || PDF_RE.test(String(doc.url ?? '').trim())

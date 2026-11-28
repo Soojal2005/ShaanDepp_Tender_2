@@ -121,6 +121,116 @@ export function adminIngestionRoutes({ makeClient = createTenderbookClient } = {
     })
   );
 
+  // ---- Enrichment review queue ----------------------------------------------
+  // When a figure read out of a tender PDF fails its sanity check, the pipeline
+  // records it as 'review' and leaves the column NULL rather than writing a
+  // number it does not trust. Until now nothing could see that queue -- only a
+  // count on the coverage card -- so a figure that landed here was read out of
+  // the document and then never shown to anybody. These two endpoints are the
+  // missing half: look at what was extracted, then accept or dismiss it.
+  r.get(
+    '/enrichment/review',
+    asyncHandler(async (req, res) => {
+      const { limit } = parse(z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) }), req.query);
+      const rows = await withSystemDb(req, (q) => q.many(
+        `SELECT e.tender_id, e.doc_url, e.extracted, e.processed_at, e.fields_filled,
+                t.title, t.provider_id, t.tender_no, t.status,
+                t.estimated_value, t.emd_amount, t.emd_status, t.tender_fee
+           FROM tender_enrichment e JOIN tenders t ON t.id = e.tender_id
+          WHERE e.status = 'review'
+          ORDER BY e.processed_at DESC NULLS LAST
+          LIMIT $1`, [limit]));
+      res.json({
+        items: rows.map((rec) => {
+          const ex = rec.extracted ?? {};
+          // Only a field that is BOTH still empty and still held back is
+          // actionable; the rest is shown for context.
+          const pending = ['estimatedValue', 'emdAmount', 'tenderFee'].filter((f) => {
+            const column = { estimatedValue: 'estimated_value', emdAmount: 'emd_amount', tenderFee: 'tender_fee' }[f];
+            return ex[f]?.rupees != null && rec[column] == null && ex.decisions?.[f] === 'review';
+          });
+          return {
+            tenderId: rec.tender_id,
+            title: rec.title,
+            providerId: rec.provider_id,
+            tenderNo: rec.tender_no,
+            status: rec.status,
+            docUrl: rec.doc_url,
+            processedAt: rec.processed_at,
+            issues: ex.issues ?? [],
+            current: { estimatedValue: rec.estimated_value, emdAmount: rec.emd_amount, tenderFee: rec.tender_fee },
+            extracted: Object.fromEntries(['estimatedValue', 'emdAmount', 'tenderFee']
+              .map((f) => [f, ex[f] ? { rupees: ex[f].rupees, snippet: ex[f].snippet ?? null } : null])),
+            pending,
+          };
+        }),
+      });
+    })
+  );
+
+  const reviewBody = z.object({
+    decision: z.enum(['accept', 'dismiss']),
+    // Which extracted figures to write. Omitted means every field still pending.
+    fields: z.array(z.enum(['estimatedValue', 'emdAmount', 'tenderFee'])).max(3).optional(),
+  });
+
+  r.post(
+    '/enrichment/review/:tenderId',
+    asyncHandler(async (req, res) => {
+      const { tenderId } = parse(z.object({ tenderId: id }), req.params);
+      const { decision, fields } = parse(reviewBody, req.body ?? {});
+
+      const result = await withSystemDb(req, async (q) => {
+        const row = await q.maybeOne(
+          `SELECT e.extracted, t.estimated_value, t.emd_amount, t.tender_fee
+             FROM tender_enrichment e JOIN tenders t ON t.id = e.tender_id
+            WHERE e.tender_id = $1 AND e.status = 'review'`, [tenderId]);
+        if (!row) throw notFound('No tender is awaiting review under this id');
+
+        if (decision === 'dismiss') {
+          // The reading was wrong. Keep the record (so the same document is not
+          // re-read into the same queue) but stop presenting it as pending.
+          await q.query(`UPDATE tender_enrichment SET status = 'no_fields' WHERE tender_id = $1`, [tenderId]);
+          await audit(q, actorOf(req), 'enrichment.review.dismiss', 'tender', tenderId);
+          return { written: [] };
+        }
+
+        const ex = row.extracted ?? {};
+        const COLUMN = { estimatedValue: 'estimated_value', emdAmount: 'emd_amount', tenderFee: 'tender_fee' };
+        const candidates = fields ?? Object.keys(COLUMN);
+        // Never overwrite a figure the source itself published later.
+        const writable = candidates.filter((f) => ex[f]?.rupees != null && row[COLUMN[f]] == null);
+        if (!writable.length) throw badRequest('None of those figures are still open on this tender');
+
+        const sets = writable.map((f, i) => `${COLUMN[f]} = $${i + 2}`);
+        if (writable.includes('emdAmount')) sets.push(`emd_status = 'present'`);
+        await q.query(
+          `UPDATE tenders SET ${sets.join(', ')} WHERE id = $1`,
+          [tenderId, ...writable.map((f) => ex[f].rupees)]
+        );
+        await q.query(
+          // fields_filled is NOT NULL, and array_agg over an empty set is NULL,
+          // so the aggregate is floored -- $2 is never empty here, but the
+          // column should not depend on that staying true.
+          `UPDATE tender_enrichment
+              SET status = 'filled',
+                  fields_filled = coalesce(
+                    (SELECT array_agg(DISTINCT x) FROM unnest(fields_filled || $2::text[]) AS x),
+                    fields_filled)
+            WHERE tender_id = $1`,
+          [tenderId, writable]
+        );
+        await audit(q, actorOf(req), 'enrichment.review.accept', 'tender', tenderId, {
+          fields: writable,
+          values: Object.fromEntries(writable.map((f) => [f, ex[f].rupees])),
+        });
+        return { written: writable };
+      });
+
+      res.json({ ok: true, ...result });
+    })
+  );
+
   const runBody = z.object({
     kind: z.enum(['tenders', 'results']),
     // Passed to the vendor as-is. Use the filter fields in the vendor's API documentation.

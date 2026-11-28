@@ -141,18 +141,29 @@ export default function Search() {
   const page = Math.max(1, Number(params.get('page')) || 1);
   const openId = Number(params.get('tender')) || null;
 
-  const masters = useAsync(() => api.get('/masters'), []);
+  const masters = useAsync((signal) => api.get('/masters', { signal }), []);
   // Cities depend on the chosen state(s); the main /masters payload omits them, so load them on demand.
   const cityMasters = useAsync(
-    () => (filters.stateIds.length
-      ? Promise.all(filters.stateIds.map((sid) => api.get('/masters/cities', { query: { stateId: sid } }))).then((rs) => rs.flatMap((r) => r.cities))
+    (signal) => (filters.stateIds.length
+      ? Promise.all(filters.stateIds.map((sid) => api.get('/masters/cities', { query: { stateId: sid }, signal }))).then((rs) => rs.flatMap((r) => r.cities))
       : Promise.resolve([])),
     [filters.stateIds.join(',')]
   );
   const searchKey = toParams(filters, { page }).toString();
+  // The `signal` is forwarded so a superseded search is actually cancelled.
+  // useAsync has always aborted on a dep change, but a loader that ignored the
+  // signal left the request running: every keystroke and page click added
+  // another expensive query the server finished and nobody read.
   const results = useAsync(
-    () => api.get('/tenders', { query: toQuery(filters, { facets: 1, page, pageSize: PAGE_SIZE }) }),
+    (signal) => api.get('/tenders', { query: toQuery(filters, { page, pageSize: PAGE_SIZE }), signal }),
     [searchKey]
+  );
+  // The filter counts depend on the filters alone, so paging does not refetch
+  // them and the list is never held up by them.
+  const facetKey = toParams(filters).toString();
+  const facetData = useAsync(
+    (signal) => api.get('/tenders/facets', { query: toQuery(filters), signal }),
+    [facetKey]
   );
 
   const [overrides, setOverrides] = useState({});
@@ -219,7 +230,9 @@ export default function Search() {
   const closeTender = useCallback(() => setParams(toParams(filters, { page: page > 1 ? page : undefined })), [filters, page, setParams]);
 
   const data = results.data;
-  const facets = data?.facets;
+  // Keep showing the counts already on screen while the next set loads, so the
+  // panel does not empty out and reflow under the pointer mid-click.
+  const facets = facetData.data?.facets ?? data?.facets;
   const nameOf = (list, id) => list?.find((x) => x.id === id)?.name;
   const stateOptions = masters.data?.states ?? [];
   const cityOptions = cityMasters.data ?? [];

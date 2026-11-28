@@ -67,6 +67,8 @@ describe("the portal's own tender / bid ID", () => {
     assert.equal(isPdfDocument({ name: 'Bid document GEM/2026/B/1', url: null }, 'gem'), false, 'no URL, nothing to download');
     assert.equal(isPdfDocument({ name: 'Tendernotice_1.pdf', url: null }, 'cppp'), true, 'by file name');
     assert.equal(isPdfDocument({ name: 'NIT', url: 'https://eproc.isro.gov.in/doc/nit.PDF?x=1' }, 'isro'), true, 'by URL');
+    // The dot in the pattern is escaped, so "pdf" has to be a real extension.
+    assert.equal(isPdfDocument({ name: 'Specpdf', url: null }, 'cppp'), false, 'not a .pdf extension');
     assert.equal(isPdfDocument({ name: 'BOQ_123.xls', url: 'https://eproc.isro.gov.in/doc/boq.xls' }, 'isro'), false);
   });
 

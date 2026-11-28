@@ -122,7 +122,7 @@ export default {
   tender: {
     view: 'विवरण देखें', watch: 'वॉचलिस्ट में जोड़ें', unwatch: 'वॉचलिस्ट से हटाएं', watched: 'वॉचलिस्ट में',
     deadline: 'अंतिम तिथि', published: 'प्रकाशित', opening: 'खुलने की तिथि', prebid: 'प्री-बिड बैठक',
-    estimated: 'अनुमानित मूल्य', emd: 'EMD', fee: 'टेंडर शुल्क', free: 'निःशुल्क', exempted: 'छूट प्राप्त',
+    estimated: 'अनुमानित मूल्य', emd: 'EMD', fee: 'टेंडर शुल्क', free: 'निःशुल्क', exempted: 'आवश्यक नहीं',
     type: 'प्रकार', closed: 'बंद', closesIn: '{n} में बंद', closesToday: 'आज बंद', daysShort: '{n} दिन', hoursShort: '{n} घं',
     overview: 'सारांश', boq: 'BOQ', terms: 'पात्रता और शर्तें', documents: 'दस्तावेज़', corrigenda: 'शुद्धिपत्र',
     description: 'विवरण', noDescription: 'स्रोत ने विवरण उपलब्ध नहीं कराया।',
