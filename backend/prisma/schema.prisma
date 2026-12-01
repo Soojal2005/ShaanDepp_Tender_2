@@ -66,6 +66,7 @@ model alert_profiles {
   department_ids        Int[]           @default([])
   state_ids             Int[]           @default([])
   include_unknown_value Boolean         @default(true)
+  city_ids              Int[]           @default([])
   alert_digests         alert_digests[]
   organizations         organizations   @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   users                 users?          @relation(fields: [user_id], references: [id], onUpdate: NoAction)
@@ -343,6 +344,15 @@ model enquiries {
   kind                   String              @default("general")
   organization_id        Int?
   converted_at           DateTime?           @db.Timestamptz(6)
+  gstin                  String?
+  address                String?
+  city                   String?
+  state                  String?
+  industry               String?
+  keywords               String?
+  has_msme_certificate   Boolean?
+  msme_help_requested    Boolean             @default(false)
+  document_service_slugs String[]            @default([])
   organizations          organizations?      @relation(fields: [organization_id], references: [id], onUpdate: NoAction)
   enquiry_followups      enquiry_followups[]
 
@@ -472,35 +482,47 @@ model master_suggestions {
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 /// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
 model organizations {
-  id                  Int                 @id @default(autoincrement())
-  name                String
-  domain              String?
-  gstin               String?
-  contact_name        String?
-  contact_phone       String?
-  plan_id             Int?
-  alert_cap_override  Int?
-  seat_limit_override Int?
-  status              String              @default("Active")
-  is_staff_org        Boolean             @default(false)
-  language            String              @default("EN")
-  timezone            String              @default("Asia/Kolkata")
-  created_at          DateTime            @default(now()) @db.Timestamptz(6)
-  updated_at          DateTime            @default(now()) @db.Timestamptz(6)
-  alert_digests       alert_digests[]
-  alert_profiles      alert_profiles[]
-  email_queue         email_queue[]
-  enquiries           enquiries[]
-  plans               plans?              @relation(fields: [plan_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  privacy_requests    privacy_requests[]
-  report_bundles      report_bundles[]
-  report_downloads    report_downloads[]
-  saved_searches      saved_searches[]
-  search_query_logs   search_query_logs[]
-  submission_cases    submission_cases[]
-  user_sessions       user_sessions[]
-  users               users[]
-  watchlist_items     watchlist_items[]
+  id                    Int                     @id @default(autoincrement())
+  name                  String
+  domain                String?
+  gstin                 String?
+  contact_name          String?
+  contact_phone         String?
+  plan_id               Int?
+  alert_cap_override    Int?
+  seat_limit_override   Int?
+  status                String                  @default("Active")
+  is_staff_org          Boolean                 @default(false)
+  language              String                  @default("EN")
+  timezone              String                  @default("Asia/Kolkata")
+  created_at            DateTime                @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime                @default(now()) @db.Timestamptz(6)
+  address               String?
+  city                  String?
+  state                 String?
+  industry              String?
+  keywords              String?
+  has_msme_certificate  Boolean?
+  msme_help_requested   Boolean                 @default(false)
+  alert_digests         alert_digests[]
+  alert_profiles        alert_profiles[]
+  document_requests     document_requests[]
+  email_queue           email_queue[]
+  enquiries             enquiries[]
+  plans                 plans?                  @relation(fields: [plan_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  payments              payments[]
+  privacy_requests      privacy_requests[]
+  report_bundles        report_bundles[]
+  report_downloads      report_downloads[]
+  saved_searches        saved_searches[]
+  search_query_logs     search_query_logs[]
+  submission_cases      submission_cases[]
+  subscription_requests subscription_requests[]
+  subscriptions         subscriptions[]
+  tender_views          tender_views[]
+  user_sessions         user_sessions[]
+  users                 users[]
+  watchlist_items       watchlist_items[]
 }
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
@@ -780,86 +802,100 @@ model tender_categories {
 }
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+/// This model contains an index with non-default null sort order and requires additional setup for migrations. Visit https://pris.ly/d/default-index-null-ordering for more info.
 model tender_corrigenda {
-  id                 Int      @id @default(autoincrement())
-  tender_id          BigInt
-  corrigendum_number String
-  subject            String
-  issue_date         DateTime @db.Date
-  attachment_url     String?
-  tenders            tenders  @relation(fields: [tender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  id                    Int                     @id @default(autoincrement())
+  tender_id             BigInt
+  corrigendum_number    String?
+  subject               String
+  issue_date            DateTime?               @db.Date
+  revised_closing_date  DateTime?               @db.Timestamptz(6)
+  revised_opening_date  DateTime?               @db.Timestamptz(6)
+  source_url            String?
+  first_seen_at         DateTime                @default(now()) @db.Timestamptz(6)
+  dedupe_key            String?                 @default(dbgenerated("((COALESCE(corrigendum_number, ''::text) || '|'::text) || subject)"))
+  corrigendum_documents corrigendum_documents[]
+  tenders               tenders                 @relation(fields: [tender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tender_id, dedupe_key], map: "uq_tender_corrigenda_dedupe")
+  @@index([tender_id, issue_date(sort: Desc)], map: "idx_tender_corrigenda_tender")
 }
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model tender_documents {
-  id          Int      @id @default(autoincrement())
-  tender_id   BigInt
-  name        String
-  doc_type    String?
-  size_label  String?
-  url         String?
-  external_id String?
-  created_at  DateTime @default(now()) @db.Timestamptz(6)
-  tenders     tenders  @relation(fields: [tender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  id                    Int                    @id @default(autoincrement())
+  tender_id             BigInt
+  name                  String
+  doc_type              String?
+  size_label            String?
+  url                   String?
+  external_id           String?
+  created_at            DateTime               @default(now()) @db.Timestamptz(6)
+  tender_document_files tender_document_files?
+  tenders               tenders                @relation(fields: [tender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([tender_id], map: "idx_tender_docs_tender")
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+/// This model contains an index with non-default null sort order and requires additional setup for migrations. Visit https://pris.ly/d/default-index-null-ordering for more info.
 model tenders {
-  id                  BigInt                   @id @default(autoincrement())
-  provider_id         String
-  source_id           String
-  source_url          String?
-  title               String
-  description         String?
-  department          String?
-  department_id       Int?
-  category            String?
-  category_id         Int?
-  state               String?
-  state_id            Int?
-  city                String?
-  city_id             Int?
-  org_type            String?
-  tender_type         String?
-  estimated_value     Decimal?                 @db.Decimal(18, 2)
-  emd_amount          Decimal?                 @db.Decimal(18, 2)
-  emd_status          String                   @default("not_published")
-  tender_fee          Decimal?                 @db.Decimal(18, 2)
-  publish_date        DateTime?                @db.Timestamptz(6)
-  prebid_date         DateTime?                @db.Timestamptz(6)
-  submission_deadline DateTime?                @db.Timestamptz(6)
-  opening_date        DateTime?                @db.Timestamptz(6)
-  status              String                   @default("Open")
-  has_boq             Boolean                  @default(false)
-  has_documents       Boolean                  @default(false)
-  eligibility_summary String?
-  payment_terms       String?
-  delivery_terms      String?
-  penalty_terms       String?
-  boq_text            String?
-  payload_checksum    String?
-  title_tsv           Unsupported("tsvector")?
-  desc_tsv            Unsupported("tsvector")?
-  boq_tsv             Unsupported("tsvector")?
-  last_source_update  DateTime                 @default(now()) @db.Timestamptz(6)
-  created_at          DateTime                 @default(now()) @db.Timestamptz(6)
-  updated_at          DateTime                 @default(now()) @db.Timestamptz(6)
-  tender_no           String?
-  alert_digest_items  alert_digest_items[]
-  historical_awards   historical_awards[]
-  submission_cases    submission_cases[]
-  tender_boq_items    tender_boq_items[]
-  tender_corrigenda   tender_corrigenda[]
-  tender_documents    tender_documents[]
-  tender_categories   tender_categories?       @relation(fields: [category_id], references: [id], onUpdate: NoAction)
-  cities              cities?                  @relation(fields: [city_id], references: [id], onUpdate: NoAction)
-  departments         departments?             @relation(fields: [department_id], references: [id], onUpdate: NoAction)
-  providers           providers                @relation(fields: [provider_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  states              states?                  @relation(fields: [state_id], references: [id], onUpdate: NoAction)
-  watchlist_items     watchlist_items[]
+  id                    BigInt                   @id @default(autoincrement())
+  provider_id           String
+  source_id             String
+  source_url            String?
+  title                 String
+  description           String?
+  department            String?
+  department_id         Int?
+  category              String?
+  category_id           Int?
+  state                 String?
+  state_id              Int?
+  city                  String?
+  city_id               Int?
+  org_type              String?
+  tender_type           String?
+  estimated_value       Decimal?                 @db.Decimal(18, 2)
+  emd_amount            Decimal?                 @db.Decimal(18, 2)
+  emd_status            String                   @default("not_published")
+  tender_fee            Decimal?                 @db.Decimal(18, 2)
+  publish_date          DateTime?                @db.Timestamptz(6)
+  prebid_date           DateTime?                @db.Timestamptz(6)
+  submission_deadline   DateTime?                @db.Timestamptz(6)
+  opening_date          DateTime?                @db.Timestamptz(6)
+  status                String                   @default("Open")
+  has_boq               Boolean                  @default(false)
+  has_documents         Boolean                  @default(false)
+  eligibility_summary   String?
+  payment_terms         String?
+  delivery_terms        String?
+  penalty_terms         String?
+  boq_text              String?
+  payload_checksum      String?
+  title_tsv             Unsupported("tsvector")?
+  desc_tsv              Unsupported("tsvector")?
+  boq_tsv               Unsupported("tsvector")?
+  last_source_update    DateTime                 @default(now()) @db.Timestamptz(6)
+  created_at            DateTime                 @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime                 @default(now()) @db.Timestamptz(6)
+  tender_no             String?
+  alert_digest_items    alert_digest_items[]
+  historical_awards     historical_awards[]
+  submission_cases      submission_cases[]
+  tender_boq_items      tender_boq_items[]
+  tender_corrigenda     tender_corrigenda[]
+  tender_document_files tender_document_files[]
+  tender_documents      tender_documents[]
+  tender_enrichment     tender_enrichment?
+  tender_views          tender_views[]
+  tender_categories     tender_categories?       @relation(fields: [category_id], references: [id], onUpdate: NoAction)
+  cities                cities?                  @relation(fields: [city_id], references: [id], onUpdate: NoAction)
+  departments           departments?             @relation(fields: [department_id], references: [id], onUpdate: NoAction)
+  providers             providers                @relation(fields: [provider_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  states                states?                  @relation(fields: [state_id], references: [id], onUpdate: NoAction)
+  watchlist_items       watchlist_items[]
 
   @@unique([provider_id, source_id])
   @@index([boq_tsv], map: "idx_tenders_boq_tsv", type: Gin)
@@ -872,6 +908,16 @@ model tenders {
   @@index([tender_no], map: "idx_tenders_tender_no")
   @@index([title_tsv], map: "idx_tenders_title_tsv", type: Gin)
   @@index([estimated_value], map: "idx_tenders_value")
+  @@index([city_id], map: "idx_tenders_city")
+  @@index([source_id(ops: raw("gin_trgm_ops"))], map: "idx_tenders_source_id_trgm", type: Gin)
+  @@index([status, category_id], map: "idx_tenders_status_category")
+  @@index([status, city_id], map: "idx_tenders_status_city")
+  @@index([status, submission_deadline, id(sort: Desc)], map: "idx_tenders_status_deadline")
+  @@index([status, department_id], map: "idx_tenders_status_dept")
+  @@index([status, publish_date(sort: Desc), id(sort: Desc)], map: "idx_tenders_status_publish")
+  @@index([status, state_id], map: "idx_tenders_status_state")
+  @@index([status, estimated_value(sort: Desc), id(sort: Desc)], map: "idx_tenders_status_value")
+  @@index([tender_no(ops: raw("gin_trgm_ops"))], map: "idx_tenders_tender_no_trgm", type: Gin)
 }
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
@@ -905,38 +951,49 @@ model user_sessions {
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model users {
-  id                                                    Int                          @id @default(autoincrement())
-  organization_id                                       Int
-  name                                                  String
-  email                                                 String                       @unique(map: "uq_users_email")
-  phone                                                 String?
-  role                                                  String                       @default("subscriber")
-  is_active                                             Boolean                      @default(true)
-  language                                              String                       @default("EN")
-  consent_timestamp                                     DateTime                     @default(now()) @db.Timestamptz(6)
-  privacy_notice_version                                String                       @default("v2026.1")
-  last_login_at                                         DateTime?                    @db.Timestamptz(6)
-  created_at                                            DateTime                     @default(now()) @db.Timestamptz(6)
-  updated_at                                            DateTime                     @default(now()) @db.Timestamptz(6)
-  alert_profiles                                        alert_profiles[]
-  case_activity_logs                                    case_activity_logs[]
-  case_analyst_notes                                    case_analyst_notes[]
-  case_documents                                        case_documents[]
-  case_submissions                                      case_submissions[]
-  enquiry_followups                                     enquiry_followups[]
-  password_reset_tokens                                 password_reset_tokens[]
-  privacy_requests                                      privacy_requests[]
-  report_downloads                                      report_downloads[]
-  saved_searches                                        saved_searches[]
-  search_query_logs                                     search_query_logs[]
-  submission_case_checklists                            submission_case_checklists[]
-  submission_case_stages                                submission_case_stages[]
-  submission_cases_submission_cases_assigned_toTousers  submission_cases[]           @relation("submission_cases_assigned_toTousers")
-  submission_cases_submission_cases_requested_byTousers submission_cases[]           @relation("submission_cases_requested_byTousers")
-  user_credentials                                      user_credentials?
-  user_sessions                                         user_sessions[]
-  organizations                                         organizations                @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  watchlist_items                                       watchlist_items[]
+  id                                                                   Int                          @id @default(autoincrement())
+  organization_id                                                      Int
+  name                                                                 String
+  email                                                                String                       @unique(map: "uq_users_email")
+  phone                                                                String?
+  role                                                                 String                       @default("subscriber")
+  is_active                                                            Boolean                      @default(true)
+  language                                                             String                       @default("EN")
+  consent_timestamp                                                    DateTime                     @default(now()) @db.Timestamptz(6)
+  privacy_notice_version                                               String                       @default("v2026.1")
+  last_login_at                                                        DateTime?                    @db.Timestamptz(6)
+  created_at                                                           DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                                                           DateTime                     @default(now()) @db.Timestamptz(6)
+  industry                                                             String?
+  keywords                                                             String?
+  pref_value_min                                                       Decimal?                     @db.Decimal(18, 2)
+  pref_value_max                                                       Decimal?                     @db.Decimal(18, 2)
+  alert_profiles                                                       alert_profiles[]
+  case_activity_logs                                                   case_activity_logs[]
+  case_analyst_notes                                                   case_analyst_notes[]
+  case_documents                                                       case_documents[]
+  case_submissions                                                     case_submissions[]
+  document_requests                                                    document_requests[]
+  enquiry_followups                                                    enquiry_followups[]
+  password_reset_tokens                                                password_reset_tokens[]
+  payments                                                             payments[]
+  privacy_requests                                                     privacy_requests[]
+  report_downloads                                                     report_downloads[]
+  saved_searches                                                       saved_searches[]
+  search_query_logs                                                    search_query_logs[]
+  submission_case_checklists                                           submission_case_checklists[]
+  submission_case_stages                                               submission_case_stages[]
+  submission_cases_submission_cases_assigned_toTousers                 submission_cases[]           @relation("submission_cases_assigned_toTousers")
+  submission_cases_submission_cases_requested_byTousers                submission_cases[]           @relation("submission_cases_requested_byTousers")
+  subscription_requests_subscription_requests_priced_by_user_idTousers subscription_requests[]      @relation("subscription_requests_priced_by_user_idTousers")
+  subscription_requests_subscription_requests_user_idTousers           subscription_requests[]      @relation("subscription_requests_user_idTousers")
+  subscriptions                                                        subscriptions[]
+  tender_document_files                                                tender_document_files[]
+  tender_views                                                         tender_views[]
+  user_credentials                                                     user_credentials?
+  user_sessions                                                        user_sessions[]
+  organizations                                                        organizations                @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  watchlist_items                                                      watchlist_items[]
 
   @@index([organization_id], map: "idx_users_org")
 }
@@ -968,4 +1025,246 @@ model watchlist_reminders {
   watchlist_items   watchlist_items @relation(fields: [watchlist_item_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@unique([watchlist_item_id, kind])
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model corrigendum_documents {
+  id                Int               @id @default(autoincrement())
+  corrigendum_id    Int
+  name              String
+  url               String?
+  created_at        DateTime          @default(now()) @db.Timestamptz(6)
+  tender_corrigenda tender_corrigenda @relation(fields: [corrigendum_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([corrigendum_id], map: "idx_corrigendum_docs_corr")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model document_requests {
+  id                BigInt            @id @default(autoincrement())
+  organization_id   Int
+  user_id           Int
+  service_id        Int
+  source            String
+  status            String            @default("requested")
+  user_note         String?
+  admin_note        String?
+  completed_at      DateTime?         @db.Timestamptz(6)
+  created_at        DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime          @default(now()) @db.Timestamptz(6)
+  organizations     organizations     @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  document_services document_services @relation(fields: [service_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users             users             @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([user_id, service_id], map: "uq_document_requests_open", where: raw("(status <> ALL (ARRAY['completed'::text, 'rejected'::text]))"))
+  @@index([status, created_at(sort: Desc)], map: "idx_document_requests_queue")
+  @@index([service_id, status], map: "idx_document_requests_service")
+  @@index([user_id, created_at(sort: Desc)], map: "idx_document_requests_user")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model document_services {
+  id                Int                 @id @default(autoincrement())
+  slug              String              @unique
+  name              String
+  name_hi           String?
+  description       String?
+  description_hi    String?
+  category          String?
+  sort_order        Int                 @default(0)
+  is_active         Boolean             @default(true)
+  created_at        DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime            @default(now()) @db.Timestamptz(6)
+  document_requests document_requests[]
+
+  @@index([is_active, sort_order], map: "idx_document_services_active")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model email_otps {
+  id           BigInt    @id @default(autoincrement())
+  purpose      String
+  email        String
+  code_hash    String
+  expires_at   DateTime  @db.Timestamptz(6)
+  attempts     Int       @default(0)
+  max_attempts Int       @default(5)
+  consumed_at  DateTime? @db.Timestamptz(6)
+  ip_address   String?
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([expires_at], map: "idx_email_otps_expiry")
+  @@index([purpose, email, consumed_at, created_at(sort: Desc)], map: "idx_email_otps_lookup")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model payment_events {
+  id           BigInt    @id @default(autoincrement())
+  provider     String    @default("razorpay")
+  event_id     String
+  event_type   String?
+  payment_id   BigInt?
+  payload      Json?
+  result       String?
+  received_at  DateTime  @default(now()) @db.Timestamptz(6)
+  processed_at DateTime? @db.Timestamptz(6)
+  payments     payments? @relation(fields: [payment_id], references: [id], onUpdate: NoAction)
+
+  @@unique([provider, event_id])
+  @@index([received_at(sort: Desc)], map: "idx_payment_events_received")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model payments {
+  id                      BigInt                @id @default(autoincrement())
+  organization_id         Int
+  user_id                 Int
+  subscription_request_id BigInt
+  provider                String                @default("razorpay")
+  provider_order_id       String?               @unique
+  provider_payment_id     String?               @unique
+  amount_paise            BigInt
+  currency                String                @default("INR")
+  status                  String                @default("created")
+  failure_reason          String?
+  receipt                 String?
+  paid_at                 DateTime?             @db.Timestamptz(6)
+  created_at              DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at              DateTime              @default(now()) @db.Timestamptz(6)
+  payment_events          payment_events[]
+  organizations           organizations         @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  subscription_requests   subscription_requests @relation(fields: [subscription_request_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users                   users                 @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  subscriptions           subscriptions[]
+
+  @@index([subscription_request_id, created_at(sort: Desc)], map: "idx_payments_request")
+  @@index([status, created_at(sort: Desc)], map: "idx_payments_status")
+  @@index([user_id, created_at(sort: Desc)], map: "idx_payments_user")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model subscription_plans {
+  id                    Int                     @id @default(autoincrement())
+  code                  String                  @unique
+  name                  String
+  name_hi               String?
+  description           String?
+  description_hi        String?
+  features              String[]                @default([])
+  sort_order            Int                     @default(0)
+  is_active             Boolean                 @default(true)
+  created_at            DateTime                @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime                @default(now()) @db.Timestamptz(6)
+  subscription_requests subscription_requests[]
+  subscriptions         subscriptions[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model subscription_requests {
+  id                                                   BigInt             @id @default(autoincrement())
+  organization_id                                      Int
+  user_id                                              Int
+  plan_id                                              Int
+  duration_days                                        Int
+  status                                               String             @default("pending_review")
+  amount                                               Decimal?           @db.Decimal(12, 2)
+  currency                                             String             @default("INR")
+  priced_by_user_id                                    Int?
+  priced_at                                            DateTime?          @db.Timestamptz(6)
+  admin_note                                           String?
+  rejected_reason                                      String?
+  created_at                                           DateTime           @default(now()) @db.Timestamptz(6)
+  updated_at                                           DateTime           @default(now()) @db.Timestamptz(6)
+  payments                                             payments[]
+  organizations                                        organizations      @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  subscription_plans                                   subscription_plans @relation(fields: [plan_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_subscription_requests_priced_by_user_idTousers users?             @relation("subscription_requests_priced_by_user_idTousers", fields: [priced_by_user_id], references: [id], onUpdate: NoAction)
+  users_subscription_requests_user_idTousers           users              @relation("subscription_requests_user_idTousers", fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  subscriptions                                        subscriptions[]
+
+  @@unique([user_id, plan_id], map: "uq_subscription_requests_open", where: raw("(status = ANY (ARRAY['pending_review'::text, 'priced'::text]))"))
+  @@index([status, created_at(sort: Desc)], map: "idx_subscription_requests_queue")
+  @@index([user_id, created_at(sort: Desc)], map: "idx_subscription_requests_user")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model subscriptions {
+  id                    BigInt                 @id @default(autoincrement())
+  organization_id       Int
+  user_id               Int
+  plan_id               Int
+  source_request_id     BigInt?
+  payment_id            BigInt?
+  status                String                 @default("active")
+  duration_days         Int
+  starts_at             DateTime               @default(now()) @db.Timestamptz(6)
+  expires_at            DateTime               @db.Timestamptz(6)
+  note                  String?
+  created_at            DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime               @default(now()) @db.Timestamptz(6)
+  organizations         organizations          @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  payments              payments?              @relation(fields: [payment_id], references: [id], onUpdate: NoAction)
+  subscription_plans    subscription_plans     @relation(fields: [plan_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  subscription_requests subscription_requests? @relation(fields: [source_request_id], references: [id], onUpdate: NoAction)
+  users                 users                  @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([user_id, plan_id], map: "uq_subscriptions_active", where: raw("(status = 'active'::text)"))
+  @@index([status, expires_at], map: "idx_subscriptions_expiry")
+  @@index([user_id, status], map: "idx_subscriptions_user")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model tender_document_files {
+  document_id      Int              @id
+  tender_id        BigInt
+  content_type     String
+  size_bytes       Int
+  checksum         String?
+  bytes            Bytes
+  fetched_by       Int?
+  fetched_at       DateTime         @default(now()) @db.Timestamptz(6)
+  tender_documents tender_documents @relation(fields: [document_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users            users?           @relation(fields: [fetched_by], references: [id], onUpdate: NoAction)
+  tenders          tenders          @relation(fields: [tender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([tender_id], map: "idx_tender_document_files_tender")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model tender_enrichment {
+  tender_id         BigInt   @id
+  status            String
+  doc_url           String?
+  doc_checksum      String?
+  extractor_version Int      @default(1)
+  fields_filled     String[] @default([])
+  extracted         Json?
+  attempts          Int      @default(0)
+  error             String?
+  processed_at      DateTime @default(now()) @db.Timestamptz(6)
+  created_at        DateTime @default(now()) @db.Timestamptz(6)
+  tenders           tenders  @relation(fields: [tender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([status], map: "idx_tender_enrichment_status")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model tender_views {
+  id              BigInt        @id @default(autoincrement())
+  organization_id Int
+  user_id         Int
+  tender_id       BigInt
+  viewed_at       DateTime      @default(now()) @db.Timestamptz(6)
+  organizations   organizations @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenders         tenders       @relation(fields: [tender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users           users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([user_id, tender_id])
+  @@index([user_id, viewed_at(sort: Desc)], map: "idx_tender_views_user")
 }

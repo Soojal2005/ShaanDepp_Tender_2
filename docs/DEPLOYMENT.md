@@ -157,6 +157,17 @@ function carries the whole gain: **~1.6 s** for the query above, against the
 ~17 s it took before. The 9.9 ms figure requires `LEAKPROOF` and is only
 reachable on a cluster where that step succeeds.
 
+**Release note, document-file key types (migration 029).** Two columns on
+`tender_document_files` were declared `bigint` while the keys they reference are
+`int`; 029 narrows them to match. PostgreSQL never minded — it compares the two
+integer types happily, so nothing had misbehaved — but `prisma db pull` refuses
+such a schema, which is why `npm run db:schema` had been failing since migration
+021 and `prisma/schema.prisma` had drifted eight migrations behind. These were
+the only two mismatches in the schema. Safe to apply while the old API is
+running: every value is an id that came from an `int` column so none can be out
+of range, the table holds 8 rows in production, and nothing depends on it, so
+the rewrite is instantaneous.
+
 **Release note, identifier and keyword search everywhere (migration 028).**
 Additive — one function, no schema change — and safe to apply while the old API
 is running. It completes the work 025 started, in two parts:

@@ -1,0 +1,43 @@
+-- ============================================================================
+-- 029 - Align tender_document_files' keys with the keys they reference
+--
+-- Migration 021 declared both of this table's foreign keys as `bigint` while the
+-- keys they point at are `int`:
+--
+--   tender_document_files.document_id  int8  ->  tender_documents.id  int4
+--   tender_document_files.fetched_by   int8  ->  users.id             int4
+--
+-- PostgreSQL accepts that - it compares the two integer types happily, so
+-- nothing has ever misbehaved - but it is still a declaration that disagrees
+-- with itself, and `prisma db pull` will not produce a schema from it:
+--
+--   Error parsing attribute "@relation": The type of the field `fetched_by` in
+--   the model `tender_document_files` is not matching the type of the referenced
+--   field `id` in model `users`.
+--
+-- So `npm run db:schema` has failed since 021 landed, which is why
+-- prisma/schema.prisma had drifted eight migrations behind. These were the only
+-- two such mismatches in the whole schema, confirmed against production:
+--
+--   SELECT src.relname, sa.attname, st.typname, tgt.relname, ta.attname, tt.typname
+--     FROM pg_constraint con
+--     JOIN pg_class src ON src.oid = con.conrelid
+--     JOIN pg_class tgt ON tgt.oid = con.confrelid
+--     JOIN pg_attribute sa ON sa.attrelid = con.conrelid AND sa.attnum = con.conkey[1]
+--     JOIN pg_attribute ta ON ta.attrelid = con.confrelid AND ta.attnum = con.confkey[1]
+--     JOIN pg_type st ON st.oid = sa.atttypid
+--     JOIN pg_type tt ON tt.oid = ta.atttypid
+--    WHERE con.contype = 'f' AND st.typname <> tt.typname;
+--
+-- Narrowing an integer column normally deserves a hard look, but not here:
+-- every value is an id from an `int` column, so none can be out of range, the
+-- table holds 8 rows in production, and nothing - no table, no view - depends on
+-- it. The rewrite and the primary key's index rebuild are instantaneous.
+--
+-- `USING` is spelled out rather than left implicit so the intent is on the page:
+-- this is a narrowing cast that is safe because of where the values came from.
+-- ============================================================================
+
+ALTER TABLE tender_document_files
+  ALTER COLUMN document_id TYPE int USING document_id::int,
+  ALTER COLUMN fetched_by  TYPE int USING fetched_by::int;
