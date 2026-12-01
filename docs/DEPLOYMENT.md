@@ -125,20 +125,37 @@ tries two remedies and keeps whichever the database allows:
   Projects & Pipeline uses it when it is present and falls back to the old
   predicate when it is not, so the order of deploy and migrate does not matter.
 
-After applying, confirm the planner is reaching the indexes:
+After applying, confirm the planner is reaching the indexes. Run the settings
+and the `EXPLAIN` **inside one transaction**: `set_config(…, true)` is
+transaction-local, so as separate statements they are already gone by the time
+the `EXPLAIN` runs and the function raises
+`tender_ids_matching requires an authenticated context`.
 
 ```sql
-SET ROLE app_api_user;
-SELECT set_config('app.actor_scope', 'tenant', true);
+BEGIN;
+SET LOCAL ROLE app_api_user;
+SELECT set_config('app.actor_scope', 'tenant', true),
+       set_config('app.current_user_id', '1', true),
+       set_config('app.current_org_id', '1', true);
 EXPLAIN ANALYZE SELECT count(*) FROM tenders
  WHERE id IN (SELECT tender_ids_matching(ARRAY['''cctv'':*']::tsquery[]));
-RESET ROLE;
+ROLLBACK;
 ```
 
-Expect `Bitmap Index Scan on idx_tenders_title_tsv` (and the other two) and a
-total in milliseconds. If it still shows `Seq Scan on tenders`, the function's
-owner lacks `BYPASSRLS` — check with
+Expect **no `Seq Scan on tenders`** — the plan drives from the function's output
+into an `Index Only Scan using tenders_pkey`. You will *not* see
+`Bitmap Index Scan on idx_tenders_title_tsv`: those scans happen inside the
+`SECURITY DEFINER` function, where `EXPLAIN` cannot see them. If a
+`Seq Scan on tenders` does appear, the function's owner lacks `BYPASSRLS` —
+check with
 `SELECT rolbypassrls FROM pg_roles WHERE rolname = (SELECT proowner::regrole::text FROM pg_proc WHERE proname = 'tender_ids_matching')`.
+
+**Measured on production (Supabase, 114,821 tenders).** The `LEAKPROOF` step was
+skipped there, as anticipated — the migration role has `BYPASSRLS` but not
+`SUPERUSER`, so `ts_match_vq.proleakproof` is still `false` — and the fallback
+function carries the whole gain: **~1.6 s** for the query above, against the
+~17 s it took before. The 9.9 ms figure requires `LEAKPROOF` and is only
+reachable on a cluster where that step succeeds.
 
 Search, the dashboard's "for you" blocks and alert matching still use the inline
 predicate and stay slow until either the `LEAKPROOF` step succeeds or they are
