@@ -11,7 +11,7 @@ import { Router } from 'express';
 import { requireAuth, withUserDb } from '../auth/middleware.js';
 import { asyncHandler } from '../errors.js';
 import { listView } from '../services/tenderSearch.js';
-import { interestWhere, loadUserInterest } from '../services/userInterest.js';
+import { hasKeywordIndex, interestWhere, loadUserInterest } from '../services/userInterest.js';
 import { STAGES } from '../services/cases.js';
 import { caseRef } from '../util.js';
 
@@ -98,6 +98,9 @@ export function dashboardRoutes() {
 
         // ---- Personalized "for you" ------------------------------------------------
         const interest = await loadUserInterest(q, userId);
+        // Resolves the keyword match through the full-text indexes where migration
+        // 025 is applied; without it these three queries scan the whole table.
+        const keywordIndex = await hasKeywordIndex(q);
         // Run an interest-filtered tender query with a given ORDER BY (+ optional extra WHERE).
         // '{TITLEHIT}' in orderBy is replaced by the best-fit (keyword-in-title) expression.
         const interestQuery = (orderBy, extra = [], limit = 6) => {
@@ -105,7 +108,7 @@ export function dashboardRoutes() {
           const params = [];
           const add = (v) => { params.push(v); return `$${params.length}`; };
           add(userId); // $1 for the watchlist flag in TENDER_COLS
-          const { where, titleHit } = interestWhere(add, interest);
+          const { where, titleHit } = interestWhere(add, interest, { keywordIndex });
           const whereSql = [...where, ...extra].join(' AND ');
           return q.many(
             `SELECT ${TENDER_COLS} FROM tenders t WHERE ${whereSql} ORDER BY ${orderBy.replaceAll('{TITLEHIT}', titleHit)} LIMIT ${Number(limit)}`,
@@ -125,7 +128,7 @@ export function dashboardRoutes() {
           const add = (v) => { params.push(v); return `$${params.length}`; };
           // NB: this count query must not reserve an unused parameter — an unused $1
           // makes Postgres fail with "could not determine data type of parameter $1".
-          const { where } = interestWhere(add, interest);
+          const { where } = interestWhere(add, interest, { keywordIndex });
           newInterest = (await q.one(
             `SELECT count(*)::int AS n FROM tenders t WHERE ${[...where, "t.publish_date >= now() - interval '7 days'"].join(' AND ')}`,
             params)).n;

@@ -13,6 +13,7 @@ import { config } from '../config.js';
 import { notFound } from '../errors.js';
 import { isGepnicProvider, portalTenderId, sourceUrlIsDocument, tenderPortalUrl } from './ingestion/sources/cppp/portals.js';
 import { tenderRef } from '../util.js';
+import { idInFilter, indexHelpers, keywordIdSelect } from './userInterest.js';
 
 const list = (inner, max = 100) =>
   z.preprocess((v) => (v == null || v === '' ? [] : Array.isArray(v) ? v : String(v).split(',')), z.array(inner).max(max)).default([]);
@@ -98,27 +99,43 @@ const likeEscape = (text) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
  * @param {string} raw user text
  * @param {(value:unknown)=>string} add registers a bind parameter, returns "$n"
  */
-function idCondition(raw, add) {
+function idCondition(raw, add, { idIndex = false } = {}) {
   const text = String(raw ?? '').trim();
   if (!text) return null;
   const parts = [];
+  // `selects` reproduces exactly the rows `parts` matches, as id sources that can
+  // be unioned for a primary-key narrowing. It is null when some branch cannot be
+  // covered, which means the caller must not narrow at all rather than narrow to
+  // a subset — see idInFilter.
+  const selects = [];
+  let coverable = true;
   const own = text.match(OWN_REF);
-  if (own) parts.push(`t.id = ${add(Number(own[1]))}::bigint`);
+  if (own) {
+    const ref = add(Number(own[1]));
+    parts.push(`t.id = ${ref}::bigint`);
+    selects.push(`SELECT ${ref}::bigint`);
+  }
   if (text.length >= 3) {
-    // A fragment match, served by the trigram indexes of migration 022. Those
-    // take this from a 0.3-8 s sequential scan to a few milliseconds; below
-    // three characters a trigram index cannot be used at all, which is why the
-    // filter has a floor and the keyword box only treats a term as an id when
+    // A fragment match, served by the trigram indexes of migration 022 — but only
+    // through tender_ids_like() (migration 028). Inlined here, `ILIKE` cannot use
+    // those indexes at all: like `@@` before migration 025, `~~*` is not LEAKPROOF,
+    // so it cannot be an index condition on a table with a row-security policy.
+    // Measured on production: 12.4 s of sequential scan against 1.0 s.
+    //
+    // Below three characters a trigram index cannot be used at all, which is why
+    // the filter has a floor and the keyword box only treats a term as an id when
     // it carries a digit.
     const like = add(`%${likeEscape(text)}%`);
     parts.push(`t.tender_no ILIKE ${like}`, `t.source_id ILIKE ${like}`);
+    if (idIndex) selects.push(`SELECT tender_ids_like(${like})`);
+    else coverable = false;
   }
   if (!parts.length) return null;
-  return `(${parts.join(' OR ')})`;
+  return { sql: `(${parts.join(' OR ')})`, selects: coverable ? selects : null };
 }
 
 /** Builds WHERE conditions for a filter set. `omit` leaves out one facet so its own counts stay useful. */
-function buildWhere(filters, { userId = null, orgId = null, omit = null } = {}) {
+function buildWhere(filters, { userId = null, orgId = null, omit = null, helpers = { keyword: false, id: false } } = {}) {
   const params = [];
   const where = [];
   const add = (value) => { params.push(value); return `$${params.length}`; };
@@ -143,16 +160,40 @@ function buildWhere(filters, { userId = null, orgId = null, omit = null } = {}) 
     // Only a term carrying a digit, which every one of these ids does: that
     // keeps an ordinary word search ("road") off the substring scan.
     const asId = parsed.include.length === 1 && !term.phrase && /\d/.test(term.text)
-      ? idCondition(term.text, add)
+      ? idCondition(term.text, add, { idIndex: helpers.id })
       : null;
-    where.push(asId ? `(${clause} OR ${asId})` : clause);
+    where.push(asId ? `(${clause} OR ${asId.sql})` : clause);
+    // Narrow by primary key so this term's match comes off the full-text indexes
+    // rather than a sequential scan (see keywordIdFilter). Per term, because the
+    // terms are ANDed: each one must match, so each narrowing is sound on its own
+    // and together they intersect to the tightest candidate set.
+    //
+    // Skipped for `asId`, where the clause is ORed with a match on the id columns:
+    // a tender found only by its number matches no tsquery, and narrowing would
+    // drop it. The scope is also ignored on purpose — the function always looks in
+    // all three vectors, which is a superset of any narrower scope, so the clause
+    // above still does the precise work.
+    if (helpers.keyword) {
+      // The term's own branch, plus the id branch when this term also widens onto
+      // the id columns. If that branch cannot be covered (migration 028 absent),
+      // narrowing would drop a tender found only by its number, so skip it.
+      const branches = asId ? asId.selects && [keywordIdSelect([tsq]), ...asId.selects] : [keywordIdSelect([tsq])];
+      const narrowed = branches && idInFilter(branches);
+      if (narrowed) where.push(narrowed);
+    }
     rankParts.push(`ts_rank_cd(t.title_tsv, ${tsq}) * 2 + ts_rank_cd(t.desc_tsv, ${tsq})`);
   }
   // The identifier facet, which unlike the keyword box narrows rather than
   // widens: it ANDs with everything else.
   if (filters.tenderId) {
-    const cond = idCondition(filters.tenderId, add);
-    if (cond) where.push(cond);
+    const cond = idCondition(filters.tenderId, add, { idIndex: helpers.id });
+    if (cond) {
+      where.push(cond.sql);
+      // This facet ANDs with everything else, so covering its own branches is
+      // sufficient: every row returned must satisfy it.
+      const narrowed = cond.selects && idInFilter(cond.selects);
+      if (narrowed) where.push(narrowed);
+    }
   }
   // Exclusions look everywhere, whatever scope the positive terms use.
   for (const term of [...parsed.exclude, ...extraExclusions]) {
@@ -305,7 +346,8 @@ export function isPdfDocument(doc, providerId) {
 }
 
 export async function searchTenders(q, filters, paging, { userId = null, orgId = null } = {}) {
-  const { params, where, rank } = buildWhere(filters, { userId, orgId });
+  const helpers = await indexHelpers(q);
+  const { params, where, rank } = buildWhere(filters, { userId, orgId, helpers });
   const { page, pageSize } = paging;
 
   const sort = filters.sort ?? (rank ? 'relevance' : 'deadline');
@@ -334,8 +376,9 @@ export async function searchTenders(q, filters, paging, { userId = null, orgId =
 
 /** Counts per department / state / category / type for the filter panel. */
 export async function tenderFacets(q, filters, { orgId = null } = {}) {
+  const helpers = await indexHelpers(q);
   const facet = async (omit, column, labelColumn, key) => {
-    const { params, where } = buildWhere(filters, { omit, orgId });
+    const { params, where } = buildWhere(filters, { omit, orgId, helpers });
     const rows = await q.many(
       `SELECT ${column} AS id, ${labelColumn} AS label, count(*)::int AS count
          FROM tenders t WHERE ${where} AND ${column} IS NOT NULL
@@ -345,7 +388,7 @@ export async function tenderFacets(q, filters, { orgId = null } = {}) {
     return [key, rows];
   };
   const types = async () => {
-    const { params, where } = buildWhere(filters, { omit: 'tenderTypes', orgId });
+    const { params, where } = buildWhere(filters, { omit: 'tenderTypes', orgId, helpers });
     return ['tenderTypes', await q.many(
       `SELECT t.tender_type AS label, count(*)::int AS count FROM tenders t
         WHERE ${where} AND t.tender_type IS NOT NULL GROUP BY t.tender_type ORDER BY count DESC LIMIT 10`, params)];
@@ -361,7 +404,8 @@ export async function tenderFacets(q, filters, { orgId = null } = {}) {
 
 /** Rows for Excel export (same filters, capped). */
 export async function exportTenders(q, filters, { userId = null, orgId = null, limit = 10_000 } = {}) {
-  const { params, where, rank } = buildWhere(filters, { userId, orgId });
+  const helpers = await indexHelpers(q);
+  const { params, where, rank } = buildWhere(filters, { userId, orgId, helpers });
   const sort = filters.sort ?? (rank ? 'relevance' : 'deadline');
   const orderBy = sort === 'relevance' && rank ? `(${rank}) DESC, t.id DESC` : SORTS[sort === 'relevance' ? 'deadline' : sort];
   return q.many(`SELECT ${COLUMNS} FROM tenders t WHERE ${where} ORDER BY ${orderBy} LIMIT ${Number(limit)}`, params);

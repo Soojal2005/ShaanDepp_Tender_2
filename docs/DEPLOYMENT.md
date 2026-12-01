@@ -157,9 +157,38 @@ function carries the whole gain: **~1.6 s** for the query above, against the
 ~17 s it took before. The 9.9 ms figure requires `LEAKPROOF` and is only
 reachable on a cluster where that step succeeds.
 
-Search, the dashboard's "for you" blocks and alert matching still use the inline
-predicate and stay slow until either the `LEAKPROOF` step succeeds or they are
-moved onto the same function.
+**Release note, identifier and keyword search everywhere (migration 028).**
+Additive — one function, no schema change — and safe to apply while the old API
+is running. It completes the work 025 started, in two parts:
+
+1. **The same defect applies to `ILIKE`.** `~~*` is not `LEAKPROOF` either, so
+   the two trigram indexes of migration 022 had also never been used
+   (`idx_scan = 0` on both). Pasting a tender number into search, and the Tender
+   ID filter, were sequential scans. Measured on production: **12.4 s inline
+   against 1.0 s** through the new `tender_ids_like(text)`. The comment in
+   `tenderSearch.js` promising "a few milliseconds" described what migration 022
+   intended, not what production did.
+2. **Search, the dashboard's "for you" blocks and alert matching now use the
+   functions too**, where before only Projects & Pipeline did. Measured on
+   production, under row security as the application role: keyword **18.3 s →
+   0.66 s**, identifier **12.4 s → 0.98 s**, neither with a sequential scan.
+
+Both were checked for equivalence, not just speed: on the live data the new and
+old predicates return identical id sets (566 = 566 and 270 = 270, zero symmetric
+difference).
+
+The narrowing is applied **alongside** each existing predicate, never instead of
+it, because the functions always search all three vectors and so return a
+superset of a narrower scope. That also means it is safe to leave out, so the
+code probes once per process for both functions and simply runs the old way
+where a migration has not been applied — a deploy ahead of its migrations stays
+correct, just slow.
+
+Two places deliberately do **not** narrow, because their keyword match is ORed
+with something a keyword cannot find: an alert profile that also names
+categories (a tender can qualify on its category alone), and a keyword-box term
+that doubles as an identifier when migration 028 is absent. Narrowing either
+would silently drop real results.
 
 **Release note, access requests (migration 010).** It adds `kind`, `organization_id` and `converted_at` to `enquiries` and a `Converted` status. The new API reads and writes those columns, so apply the migration **before** starting the new API (with `DB_MIGRATE_ON_START=off`, run `npm run migrate` with the owner URL first — or, on an image built after the entrypoint change above, this happens automatically). The migration is additive, so the previous API keeps working while it runs.
 

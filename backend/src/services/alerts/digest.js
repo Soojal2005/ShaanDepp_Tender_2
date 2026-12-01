@@ -16,6 +16,7 @@ import { config } from '../../config.js';
 import { STAFF_ROLES } from '../../auth/permissions.js';
 import { renderDigestEmail } from './email.js';
 import { rankCandidates, scoreMatch } from './ranking.js';
+import { hasKeywordIndex, keywordIdFilter, keywordQuery } from '../userInterest.js';
 
 const SYSTEM_ACTOR = { user: null, ip: null };
 const MAX_CANDIDATES = 5000;
@@ -45,17 +46,6 @@ export function isDue(profile, now = new Date()) {
     case 'weekly': return istWeekday(now) === profile.weekly_day;
     default: return false;
   }
-}
-
-/**
- * A user's keyword as a tsquery: every word must appear, as a prefix ("meter" finds
- * "meters"). Only alphanumeric tokens are kept, so a keyword with punctuation
- * ("A/C", "c++") can never build an invalid tsquery that errors the digest query.
- */
-function keywordQuery(add, keyword) {
-  const parts = (String(keyword).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 6);
-  if (!parts.length) return null;
-  return parts.map((w) => `to_tsquery('simple', quote_literal(${add(w.slice(0, 60))}::text) || ':*')`).join(' && ');
 }
 
 export async function findCandidates(q, profile) {
@@ -93,6 +83,15 @@ export async function findCandidates(q, profile) {
 
   // A profile that names keywords or categories only matches tenders that touch at least one of them.
   if (queries.length || profile.category_ids.length) where.push(`(${categoryHit} OR ${titleKw} OR ${descKw})`);
+
+  // Narrow by primary key so the keyword match is resolved through the full-text
+  // indexes instead of a sequential scan (see keywordIdFilter). Only when the
+  // profile names NO categories: with one, the condition above is an OR and a
+  // tender can qualify on its category alone, which this would wrongly exclude.
+  if (queries.length && !profile.category_ids.length && (await hasKeywordIndex(q))) {
+    const narrowed = keywordIdFilter(queries.map((e) => `(${e})`));
+    if (narrowed) where.push(narrowed);
+  }
 
   const rows = await q.many(
     `SELECT ${COLUMNS}, ${titleKw} AS kw_title, ${descKw} AS kw_desc, ${categoryHit} AS cat_hit, ${departmentHit} AS dept_hit
