@@ -47,4 +47,9 @@ The system is built and tested end to end. Everything below is something only Sh
 - Tender data comes from three places: the licensed feed, Excel uploads you provide, and a crawler that reads the **public** pages of government e-procurement portals (the GePNIC network, GeM, and a few buyer-owned portals). The crawler never signs in, never defeats a captcha, and never fetches anything a portal's robots.txt disallows. Bid documents on the GePNIC portals are released only to registered bidders holding a digital signature, so those files are not downloaded; they are listed with a pointer to the portal.
 - No WhatsApp or SMS alerts (out of scope in the proposal). The website has a plain WhatsApp link and a call link only.
 - No automated bidding or GeM integration.
-- No payment collection or subscription billing; plans are assigned by an administrator.
+- Subscriptions and payment collection are now built in: the customer asks, you set the
+  price, they pay through Razorpay. **You need to supply** `RAZORPAY_KEY_ID`,
+  `RAZORPAY_KEY_SECRET` and `RAZORPAY_WEBHOOK_SECRET`, and add the webhook URL
+  `https://www.procure-brain.in/api/v1/public/payments/razorpay/webhook` in the Razorpay
+  dashboard (events: `payment.captured`, `payment.failed`, `order.paid`). Until then the
+  system runs in test mode. The older `plans` tier is still assigned by an administrator.

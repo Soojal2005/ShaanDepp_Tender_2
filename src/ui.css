@@ -370,3 +370,53 @@ a.sidebar-link-btn { text-decoration: none; }
   .gate-card .btn-primary { height: 52px; font-size: 22px; font-weight: 600; }
   .gate-alt { margin-top: 24px; font-size: 16px; }
 }
+
+
+/* ---- Opportunity analytics (Upcoming Projects & Live Tenders) ---------------
+   A filter chip whose selected state is unmistakable, and a figures table that
+   can scroll sideways on a narrow screen without the card growing a nested
+   vertical scrollbar. */
+.opp-chip {
+  padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  border: 1px solid #D8D2C4; background: #fff; color: var(--slate-600);
+  cursor: pointer; transition: background .15s, border-color .15s, color .15s;
+}
+.opp-chip:hover { border-color: #008F84; color: #00675E; }
+.opp-chip.on { background: #008F84; border-color: #008F84; color: #fff; }
+.opp-chip:focus-visible { outline: 2px solid #00675E; outline-offset: 2px; }
+.opp-forecast {
+  border: 1px solid #E4E0D6; border-radius: 10px; padding: 12px 14px; background: #fff;
+}
+.opp-forecast-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.opp-forecast-when { text-align: right; display: flex; flex-direction: column; gap: 2px; }
+.opp-forecast-when b { color: #B06000; font-size: 12.5px; white-space: nowrap; }
+.opp-forecast-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 9px; }
+
+/* ---- Subscriptions and document building ----------------------------------
+   Plan cards, the live-subscription tiles, and the document picker. All built
+   from the same surface, border and radius as .card so the new screens sit
+   inside the existing portal rather than beside it. */
+.sub-plan-grid, .sub-active-grid, .doc-pick-grid {
+  display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+.sub-plan-card, .sub-active-card {
+  border: 1px solid #E4E0D6; border-radius: 12px; padding: 16px; background: #fff;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.sub-plan-card h4 { font-size: 14px; font-weight: 700; color: var(--slate-900); margin: 0; }
+.sub-plan-head, .sub-active-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sub-plan-card .cell-sub { flex: 1; }
+.sub-plan-term { display: flex; flex-direction: column; gap: 6px; }
+.sub-plan-card .btn { align-self: flex-start; }
+.sub-active-card .meter { margin-top: 4px; }
+
+.doc-pick {
+  display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; cursor: pointer;
+  border: 1px solid #E4E0D6; border-radius: 10px; background: #fff; transition: border-color .15s, background .15s;
+}
+.doc-pick:hover { border-color: #008F84; }
+.doc-pick.on { border-color: #008F84; background: #F3FAF8; }
+.doc-pick.taken { opacity: .62; cursor: not-allowed; }
+.doc-pick input { margin-top: 2px; }
+.doc-pick > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.doc-pick b { font-size: 13px; color: var(--slate-900); }

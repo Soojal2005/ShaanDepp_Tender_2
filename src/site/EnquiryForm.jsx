@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowRight, Briefcase, Building2, CheckCircle2, Hash, Mail, MapPin, MessageCircle, MessageSquare, Phone, Tags, User } from 'lucide-react';
 import { Button, ErrorNote, Field } from '../components/ui.jsx';
 import { INDUSTRIES } from '../content/industries.js';
@@ -45,8 +45,22 @@ export default function EnquiryForm({ service = '', kind = 'general', idPrefix =
   const { pending, run } = useAction();
   // Registering "as a company" (access_request) also captures the company's identity.
   const isAccess = kind === 'access_request';
-  const blank = { name: '', company: '', email: '', phone: '', message: '', consent: false, website: '', gstin: '', address: '', city: '', state: '', industry: '', keywords: '', otp: '' };
+  const blank = { name: '', company: '', email: '', phone: '', message: '', consent: false, website: '', gstin: '', address: '', city: '', state: '', industry: '', keywords: '', otp: '',
+  // Onboarding. hasMsme is '' until answered, so "not answered" stays distinct
+  // from "no" — the admin screen shows the difference.
+  hasMsme: '', msmeHelp: false, documentServices: [] };
   const [form, setForm] = useState(blank);
+  // One catalogue, served by the API, so this form and the portal always offer
+  // the same list and staff can add a service without a release.
+  const [services, setServices] = useState([]);
+  useEffect(() => {
+    if (!isAccess) return;
+    let live = true;
+    api.get('/public/document-services')
+      .then((data) => { if (live) setServices(data.services ?? []); })
+      .catch(() => {});   // the questions are optional; a failure just hides them
+    return () => { live = false; };
+  }, [isAccess]);
   const [done, setDone] = useState(false);
   const [error, setError] = useState(null);
   // Registering as a company verifies the email up front: enter email -> get a
@@ -172,6 +186,56 @@ export default function EnquiryForm({ service = '', kind = 'general', idPrefix =
           <IconField label={t('site.f.address')} optional={t('common.optional')} icon={rich ? Building2 : null}>{(p) => <input {...p} id={`${idPrefix}-address`} aria-label={t('site.f.address')} placeholder={ph('address')} className="input" maxLength={300} autoComplete="street-address" value={form.address} onChange={set('address')} />}</IconField>
           <IconField label={t('site.f.keywords')} optional={t('common.optional')} icon={rich ? Tags : null}>{(p) => <textarea {...p} id={`${idPrefix}-keywords`} aria-label={t('site.f.keywords')} placeholder={ph('keywords')} className="input textarea" rows={2} maxLength={1000} value={form.keywords} onChange={set('keywords')} />}</IconField>
           <p className="cell-sub" style={{ margin: '-6px 0 2px' }}>{t('site.f.keywordsHint')}</p>
+
+          {/* Optional from here down: registration must complete with none of it answered. */}
+          <p className="site-form-section">{t('site.f.msmeHeading')}</p>
+          <fieldset className="onboard-choice">
+            <legend>{t('site.f.msmeQuestion')}</legend>
+            {[['yes', t('site.f.msmeYes')], ['no', t('site.f.msmeNo')]].map(([value, label]) => (
+              <label key={value} className="check-row">
+                <input type="radio" name={`${idPrefix}-msme`} value={value} checked={form.hasMsme === value}
+                  onChange={() => setForm({ ...form, hasMsme: value, msmeHelp: value === 'no' ? form.msmeHelp : false })} />
+                <span>{label}</span>
+              </label>
+            ))}
+          </fieldset>
+          {/* The follow-up only makes sense to someone who said no. */}
+          {form.hasMsme === 'no' && (
+            <fieldset className="onboard-choice">
+              <legend>{t('site.f.msmeHelpQuestion')}</legend>
+              {[[true, t('site.f.msmeHelpYes')], [false, t('site.f.msmeHelpNo')]].map(([value, label]) => (
+                <label key={String(value)} className="check-row">
+                  <input type="radio" name={`${idPrefix}-msme-help`} checked={form.msmeHelp === value}
+                    onChange={() => setForm({ ...form, msmeHelp: value })} />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+
+          {services.length > 0 && (
+            <>
+              <p className="site-form-section">{t('site.f.docsHeading')}</p>
+              <p className="cell-sub" style={{ margin: '-6px 0 8px' }}>{t('site.f.docsHint')}</p>
+              <div className="onboard-docs">
+                {services.map((service) => {
+                  const on = form.documentServices.includes(service.slug);
+                  return (
+                    <label key={service.slug} className={`check-row onboard-doc ${on ? 'on' : ''}`}>
+                      <input type="checkbox" checked={on}
+                        onChange={() => setForm({
+                          ...form,
+                          documentServices: on
+                            ? form.documentServices.filter((x) => x !== service.slug)
+                            : [...form.documentServices, service.slug],
+                        })} />
+                      <span>{lang === 'HI' && service.nameHi ? service.nameHi : service.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </>
       )}
       <IconField label={t('site.f.message')} required={rich} optional={rich ? undefined : t('common.optional')} icon={rich ? MessageSquare : null}>{(p) => <textarea {...p} id={`${idPrefix}-message`} aria-label={t('site.f.message')} placeholder={ph('message')} className="input textarea" rows={4} maxLength={MESSAGE_MAX} value={form.message} onChange={set('message')} />}</IconField>

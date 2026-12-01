@@ -21,11 +21,14 @@ const PERMISSIONS = Object.freeze({
   'queue:manage': ['platform_admin'],
   'jobs:manage': ['platform_admin'],
   'reports:release': ['platform_admin', 'case_manager'],
+  'subscriptions:manage': ['platform_admin'],
   'reports:generate': ['platform_admin'],
   // Staff working areas
   'enquiries:view': ['platform_admin', 'analyst', 'case_manager'],
   'cases:work': ['platform_admin', 'analyst', 'case_manager'],
   'cases:assign': ['platform_admin', 'case_manager'],
+  // Document building is client-request work, like enquiries and cases.
+  'documents:manage': ['platform_admin', 'analyst', 'case_manager'],
   // Inside a client organization
   'members:manage': ['tenant_admin'],
 });

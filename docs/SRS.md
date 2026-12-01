@@ -43,7 +43,10 @@ Section 2 describes the system and its users. Section 3 lists functional require
 - Scraping CPPP, GeM or state e-procurement portals (data comes only from the licensed feed and Excel uploads).
 - WhatsApp or SMS alerts (the website has a plain WhatsApp link and a call link only).
 - GeM API integration and automated bidding.
-- Payment collection or subscription billing (plans are assigned by an administrator).
+- ~~Payment collection or subscription billing~~ — **now in scope.** Customers request a
+  subscription, an administrator prices it, and payment is taken through Razorpay; see
+  migrations 026/027 and `docs/DEPLOYMENT.md`. The older `plans` tier (alert cap, seats,
+  alert-profile limit) is still assigned by an administrator and is a separate thing.
 - Native mobile applications (the web application is responsive).
 
 ---

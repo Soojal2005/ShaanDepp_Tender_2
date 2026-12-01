@@ -11,6 +11,9 @@ A tender intelligence platform and company website for Shan-Deep Management Advi
 | E | Email through the client's own Microsoft 365 mailbox (Graph `sendMail`), throttle-safe queue, bounce tracking | Admin â†’ Mail Queue |
 | F | Submission assistance desk: 9 stages, checklists, document vault, pre-bid, EMD, follow-ups, client tracker, dashboard | Portal â†’ Submission Desk |
 | G | Public website in English and Hindi: 8 service groups, 81 service pages, enquiry forms, WhatsApp and call buttons | `/` |
+| H | Upcoming projects and live tenders: demand for what the client supplies, by department, government level, state and keyword; procurement frequency, recurring cycles and the next expected cycle; published quantities; Excel report | Portal → Projects & Pipeline |
+| I | Subscriptions and payments: three sellable products (email alerts, web access and tender results, analytical reports) for 183 or 366 days, priced per request by an administrator, paid through Razorpay, with backend access control and colour-coded expiry | Portal → Subscriptions; Admin → Client Subscriptions |
+| J | Document building: MSME and other certificates requested during registration or from the portal, both feeding one staff queue | Portal → Build Document; Admin → Document Requests |
 
 Data honesty is a design rule: a figure the source did not publish is shown as "Not disclosed" or "Rate not published", never as zero or an estimate, and statistics on fewer than 5 records are withheld.
 

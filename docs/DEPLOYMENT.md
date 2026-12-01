@@ -65,6 +65,85 @@ Migrations run automatically at start and are forward-only. A migration that was
 
 The Docker image's entrypoint (`backend/docker-entrypoint.sh`) applies any pending migration — using `MIGRATION_DATABASE_URL`/`DIRECT_URL`, the owner connection, same as `npm run migrate` — **before** the API starts, on every container boot, regardless of `DB_MIGRATE_ON_START`. This is what keeps a managed/Supabase deployment (which runs with `DB_MIGRATE_ON_START=off`, see [the managed database guide](PRISMA_DEPLOYMENT.md)) from ever booting the API against a schema the code doesn't match yet; a migration failure fails the container start instead of silently running stale. For a manual release task outside this image (ECS/Lambda/etc.), still run `node src/db/migrate.js` yourself as described there.
 
+**Release note, subscriptions and payments (migrations 026 and 027).** Additive —
+new tables plus three nullable columns on existing ones — and safe to apply while
+the old API is running.
+
+Two things need a decision before this goes live, and both default to the safe answer:
+
+1. **Gating is off until you turn it on.** `SUBSCRIPTION_ENFORCEMENT` is unset by
+   default, which means the server works out what every person is entitled to and
+   logs what it *would* have refused, without refusing anything. Watch the logs,
+   check the mapping, then set `SUBSCRIPTION_ENFORCEMENT=on`. Until you do, no
+   existing customer can lose access.
+   Migration 026 also grandfathers every active person on every active client
+   account with all three products for 366 days, marked as such, so even with
+   enforcement on from day one nobody is locked out. Shorten or remove those from
+   Administration → Client Subscriptions.
+2. **Payments start in test mode.** `PAYMENTS_MODE` defaults to `test`, which uses
+   a built-in fake gateway: the full flow (order, checkout, verification,
+   activation, webhook replay) can be exercised without credentials, and no real
+   money can move. When the Razorpay keys arrive, set:
+
+   ```
+   PAYMENTS_MODE=live
+   RAZORPAY_KEY_ID=...
+   RAZORPAY_KEY_SECRET=...
+   RAZORPAY_WEBHOOK_SECRET=...
+   ```
+
+   The API refuses to start in `live` mode with any of the three missing, rather
+   than creating orders no webhook could be verified against.
+
+In the Razorpay dashboard, add the webhook
+`https://www.procure-brain.in/api/v1/public/payments/razorpay/webhook` for
+`payment.captured`, `payment.failed` and `order.paid`. It is signature-verified
+over the raw request body and is deliberately the authority on payment: a
+customer whose browser never comes back still gets the subscription they paid for.
+Replays are safe — every delivery is recorded under a unique event id first.
+
+**Content Security Policy.** Razorpay Checkout is a hosted script that opens its
+own frame, so `script-src`, `frame-src`, `connect-src` and `img-src` now allow
+`*.razorpay.com`. That is the only change to an existing security control.
+
+**Release note, keyword search speed (migration 025).** It is additive — one
+function, no schema change — and safe to apply while the old API is running.
+
+Keyword queries could not use the three full-text (GIN) indexes on `tenders`:
+`@@` is not `LEAKPROOF`, and PostgreSQL will not use a non-leakproof operator as
+an index condition on a table with a row-security policy. Measured on the live
+database (114,821 tenders): **9.9 ms** with row security bypassed versus
+**~17 s** under it, and `idx_scan = 0` on every tsvector index. The migration
+tries two remedies and keeps whichever the database allows:
+
+- it marks `ts_match_vq` `LEAKPROOF`, which fixes every keyword query in the
+  application at once. This needs **SUPERUSER**; on Supabase the migration role
+  has `BYPASSRLS` but not `SUPERUSER`, so expect this step to be skipped there
+  (it logs a `NOTICE` and carries on — it can never fail the migration);
+- it creates `tender_ids_matching(tsquery[])`, a `SECURITY DEFINER` function
+  that resolves the keyword match as its owner, where the indexes are reachable.
+  Projects & Pipeline uses it when it is present and falls back to the old
+  predicate when it is not, so the order of deploy and migrate does not matter.
+
+After applying, confirm the planner is reaching the indexes:
+
+```sql
+SET ROLE app_api_user;
+SELECT set_config('app.actor_scope', 'tenant', true);
+EXPLAIN ANALYZE SELECT count(*) FROM tenders
+ WHERE id IN (SELECT tender_ids_matching(ARRAY['''cctv'':*']::tsquery[]));
+RESET ROLE;
+```
+
+Expect `Bitmap Index Scan on idx_tenders_title_tsv` (and the other two) and a
+total in milliseconds. If it still shows `Seq Scan on tenders`, the function's
+owner lacks `BYPASSRLS` — check with
+`SELECT rolbypassrls FROM pg_roles WHERE rolname = (SELECT proowner::regrole::text FROM pg_proc WHERE proname = 'tender_ids_matching')`.
+
+Search, the dashboard's "for you" blocks and alert matching still use the inline
+predicate and stay slow until either the `LEAKPROOF` step succeeds or they are
+moved onto the same function.
+
 **Release note, access requests (migration 010).** It adds `kind`, `organization_id` and `converted_at` to `enquiries` and a `Converted` status. The new API reads and writes those columns, so apply the migration **before** starting the new API (with `DB_MIGRATE_ON_START=off`, run `npm run migrate` with the owner URL first — or, on an image built after the entrypoint change above, this happens automatically). The migration is additive, so the previous API keeps working while it runs.
 
 ## Running without Docker

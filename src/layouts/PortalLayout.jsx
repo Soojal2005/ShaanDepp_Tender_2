@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, Bookmark, Building2, ChevronDown, ClipboardCheck, Database, FileBarChart, Globe, Inbox, Landmark,
-  LayoutDashboard, LifeBuoy, ListChecks, LogOut, Mail, Menu, Timer, Search, SlidersHorizontal, UserPlus, Users, ScrollText, Layers, Trophy,
+  Bell, Bookmark, Building2, ChevronDown, ClipboardCheck, CreditCard, Database, FileBarChart, FileSignature, Globe, Inbox, Landmark,
+  LayoutDashboard, LifeBuoy, ListChecks, LogOut, Mail, Menu, Timer, Search, SlidersHorizontal, TrendingUp, UserPlus, Users, ScrollText, Layers, Trophy,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { can, useAuth } from '../auth/AuthContext.jsx';
@@ -13,16 +13,21 @@ import { formatNumber, initials } from '../lib/format.js';
 const MAIN_NAV = [
   { to: '/app/dashboard', key: 'nav.dashboard', icon: LayoutDashboard },
   { to: '/app/search', key: 'nav.search', icon: Search },
+  { to: '/app/opportunities', key: 'nav.opportunities', icon: TrendingUp },
   { to: '/app/watchlist', key: 'nav.watchlist', icon: Bookmark },
   { to: '/app/alerts', key: 'nav.alerts', icon: Bell },
   { to: '/app/results', key: 'nav.results', icon: Trophy },
   { to: '/app/desk', key: 'nav.desk', icon: ClipboardCheck },
   { to: '/app/reports', key: 'nav.reports', icon: FileBarChart },
+  { to: '/app/documents', key: 'nav.documents', icon: FileSignature },
+  { to: '/app/subscriptions', key: 'nav.subscriptions', icon: CreditCard },
 ];
 
 const ADMIN_NAV = [
   { to: '/app/admin/organizations', label: 'nav.organizations', icon: Building2, permission: 'orgs:manage' },
   { to: '/app/admin/plans', label: 'nav.plans', icon: Layers, permission: 'plans:manage' },
+  { to: '/app/admin/subscriptions', label: 'nav.adminSubscriptions', icon: CreditCard, permission: 'subscriptions:manage', badge: 'newSubscriptions' },
+  { to: '/app/admin/documents', label: 'nav.adminDocuments', icon: FileSignature, permission: 'documents:manage', badge: 'newDocuments' },
   { to: '/app/admin/masters', label: 'nav.masters', icon: ListChecks, permission: 'masters:manage' },
   { to: '/app/admin/ingestion', label: 'nav.ingestion', icon: Database, permission: 'ingestion:manage' },
   { to: '/app/admin/mail', label: 'nav.mail', icon: Mail, permission: 'queue:manage' },
@@ -126,7 +131,7 @@ export default function PortalLayout() {
 
   // New items waiting in the staff inboxes. Refreshed on navigation and once a minute; a failed fetch just hides the badges.
   const [inboxCounts, setInboxCounts] = useState({});
-  const watchesInbox = can(user, 'enquiries:view');
+  const watchesInbox = can(user, 'enquiries:view') || can(user, 'subscriptions:manage') || can(user, 'documents:manage');
   useEffect(() => {
     if (!watchesInbox) return undefined;
     let active = true;

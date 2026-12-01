@@ -13,6 +13,13 @@ export const badRequest = (message, details) => new HttpError(400, message, { co
 export const unauthorized = (message = 'Sign in required') => new HttpError(401, message, { code: 'unauthorized' });
 export const forbidden = (message = 'You do not have access to this') => new HttpError(403, message, { code: 'forbidden' });
 export const notFound = (message = 'Not found') => new HttpError(404, message, { code: 'not_found' });
+/**
+ * Refused for want of a subscription rather than for want of a role. The code
+ * and details are part of the contract: the screen reads them to say which
+ * product unlocks this and to link to it, instead of showing a dead end.
+ */
+export const subscriptionRequired = (message, { feature, plans = [] } = {}) =>
+  new HttpError(403, message, { code: 'subscription_required', details: { feature, plans } });
 export const conflict = (message, details) => new HttpError(409, message, { code: 'conflict', details });
 
 /** Wraps an async route handler so rejections reach the error middleware. */

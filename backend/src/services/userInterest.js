@@ -66,15 +66,39 @@ async function observedValueRange(q, userId, { days = 90, sample = 50 } = {}) {
 const OPEN = `(t.status = 'Open' AND (t.submission_deadline IS NULL OR t.submission_deadline > now()))`;
 
 /**
- * One keyword → a tsquery whose words are prefix-matched and ANDed ("meter" finds
- * "meters"). Only alphanumeric tokens are kept, so arbitrary user text — "A/C",
- * "R.C.C.", "c++ & steel", "(x" — can never produce an invalid tsquery that would
- * throw a syntax error and 500 the query.
+ * The words of one keyword, as the full-text search sees them. Only alphanumeric
+ * tokens survive, so arbitrary user text — "A/C", "R.C.C.", "c++ & steel", "(x" —
+ * can never reach the tsquery parser as punctuation and throw a syntax error
+ * that would 500 the query. This is the single definition of that rule; both
+ * forms below are built from it.
  */
-function keywordQuery(add, keyword) {
-  const parts = (String(keyword).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 6);
+export function keywordTokens(keyword) {
+  return (String(keyword).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .slice(0, 6)
+    .map((w) => w.slice(0, 60));
+}
+
+/**
+ * One keyword → a tsquery whose words are prefix-matched and ANDed ("meter" finds
+ * "meters"), built in SQL from bound parameters. Exported so the opportunity
+ * analytics scope their keyword matching by exactly these rules.
+ */
+export function keywordQuery(add, keyword) {
+  const parts = keywordTokens(keyword);
   if (!parts.length) return null;
-  return parts.map((w) => `to_tsquery('simple', quote_literal(${add(w.slice(0, 60))}::text) || ':*')`).join(' && ');
+  return parts.map((w) => `to_tsquery('simple', quote_literal(${add(w)}::text) || ':*')`).join(' && ');
+}
+
+/**
+ * The same tsquery as literal text, for passing a tsquery[] to
+ * tender_ids_matching() (migration 025). Safe to build here precisely because
+ * keywordTokens() has already reduced the keyword to alphanumeric words: there
+ * is no quote or backslash left that could change the meaning of the literal.
+ */
+export function keywordTsQueryText(keyword) {
+  const parts = keywordTokens(keyword);
+  if (!parts.length) return null;
+  return parts.map((w) => `'${w}':*`).join(' & ');
 }
 
 /**

@@ -16,6 +16,11 @@ import Profile from './pages/portal/Profile.jsx';
 const Dashboard = lazy(() => import('./pages/portal/Dashboard.jsx'));
 const Search = lazy(() => import('./pages/portal/Search.jsx'));
 const Watchlist = lazy(() => import('./pages/portal/Watchlist.jsx'));
+const Opportunities = lazy(() => import('./pages/portal/Opportunities.jsx'));
+const Subscriptions = lazy(() => import('./pages/portal/Subscriptions.jsx'));
+const BuildDocument = lazy(() => import('./pages/portal/BuildDocument.jsx'));
+const AdminSubscriptions = lazy(() => import('./pages/admin/Subscriptions.jsx'));
+const DocumentRequests = lazy(() => import('./pages/admin/DocumentRequests.jsx'));
 const Organizations = lazy(() => import('./pages/admin/Organizations.jsx'));
 const OrganizationDetail = lazy(() => import('./pages/admin/OrganizationDetail.jsx'));
 const Plans = lazy(() => import('./pages/admin/Plans.jsx'));
@@ -60,12 +65,15 @@ export default function App() {
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="search" element={<Search />} />
           <Route path="watchlist" element={<Watchlist />} />
+          <Route path="opportunities" element={<Opportunities />} />
           <Route path="alerts" element={<Alerts />} />
           <Route path="desk" element={<Desk />} />
           <Route path="desk/:caseId" element={<CaseDetail />} />
           <Route path="results" element={<Results />} />
           <Route path="reports" element={<Reports />} />
           <Route path="reports/:bundleId" element={<ReportDetail />} />
+          <Route path="subscriptions" element={<Subscriptions />} />
+          <Route path="documents" element={<BuildDocument />} />
           <Route path="profile" element={<Profile />} />
           <Route path="help" element={<Help />} />
 
@@ -76,6 +84,12 @@ export default function App() {
             </Route>
             <Route element={<RequirePermission permission="plans:manage" />}>
               <Route path="plans" element={<Plans />} />
+            </Route>
+            <Route element={<RequirePermission permission="subscriptions:manage" />}>
+              <Route path="subscriptions" element={<AdminSubscriptions />} />
+            </Route>
+            <Route element={<RequirePermission permission="documents:manage" />}>
+              <Route path="documents" element={<DocumentRequests />} />
             </Route>
             <Route element={<RequirePermission permission="masters:manage" />}>
               <Route path="masters" element={<Masters />} />

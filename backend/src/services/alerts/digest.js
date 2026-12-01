@@ -12,6 +12,8 @@
  */
 import { enqueueEmail } from '../mail/queue.js';
 import { audit } from '../audit.js';
+import { config } from '../../config.js';
+import { STAFF_ROLES } from '../../auth/permissions.js';
 import { renderDigestEmail } from './email.js';
 import { rankCandidates, scoreMatch } from './ranking.js';
 
@@ -244,12 +246,35 @@ export async function previewDigest(q, profileId, { now = new Date() } = {}) {
  * failing profile never blocks the others.
  */
 export async function runDueDigests(db, { now = new Date(), baseUrl, profileId = null, force = false } = {}) {
-  const profiles = await db.withContext({ scope: 'system' }, (q) =>
+  // Email alerts are a product someone subscribes to, and this job is the only
+  // way they are delivered — a gate on the HTTP routes would leave the digests
+  // going out to people who never paid for them. A profile whose owner holds no
+  // live alerts subscription is skipped here, and counted so the skip is
+  // visible in the job history rather than silent. Staff-owned profiles and
+  // profiles with no owner are left alone; so is everything when enforcement is
+  // off, which is the default.
+  const all = await db.withContext({ scope: 'system' }, (q) =>
     q.many(
-      `SELECT p.id FROM alert_profiles p JOIN organizations o ON o.id = p.organization_id
-        WHERE o.status = 'Active' AND ($1::int IS NULL OR p.id = $1) ORDER BY p.id`, [profileId])
+      `SELECT p.id,
+              (p.user_id IS NOT NULL
+                 AND NOT u.role = ANY($2::text[])
+                 AND NOT EXISTS (
+                   SELECT 1 FROM subscriptions s
+                     JOIN subscription_plans sp ON sp.id = s.plan_id
+                    WHERE s.user_id = p.user_id AND s.status = 'active'
+                      AND s.expires_at > now() AND 'alerts:email' = ANY(sp.features)
+                 )) AS unsubscribed
+         FROM alert_profiles p
+         JOIN organizations o ON o.id = p.organization_id
+         LEFT JOIN users u ON u.id = p.user_id
+        WHERE o.status = 'Active' AND ($1::int IS NULL OR p.id = $1) ORDER BY p.id`,
+      [profileId, STAFF_ROLES])
   );
-  const summary = { checked: profiles.length, due: 0, emailsQueued: 0, tenders: 0, failed: 0, errors: [] };
+  const profiles = config.subscriptions.enforce ? all.filter((p) => !p.unsubscribed) : all;
+  const summary = {
+    checked: profiles.length, due: 0, emailsQueued: 0, tenders: 0, failed: 0, errors: [],
+    ...(all.length !== profiles.length ? { skippedUnsubscribed: all.length - profiles.length } : {}),
+  };
   for (const { id } of profiles) {
     try {
       await db.withContext({ scope: 'system' }, async (q) => {

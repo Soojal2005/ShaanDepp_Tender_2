@@ -11,8 +11,9 @@ import { pollBounces } from '../services/mail/bounces.js';
 import { createGraphClient } from '../services/mail/graph.js';
 import { createSmtpClient } from '../services/mail/smtp.js';
 import { drainQueue } from '../services/mail/sender.js';
-import { button, emailShell } from '../services/mail/html.js';
+import { button, emailShell, esc } from '../services/mail/html.js';
 import { enqueueEmail } from '../services/mail/queue.js';
+import { expireSubscriptions } from '../services/subscriptions.js';
 import { runIngestion } from '../services/ingestion/runner.js';
 import { storeCorrigendaByRef } from '../services/ingestion/corrigenda.js';
 import { pruneExpiredTenders } from '../services/ingestion/prune.js';
@@ -389,6 +390,66 @@ export function createJobs(db, deps = {}) {
           idempotencyKey: `ops:key-expiry:${new Date().toISOString().slice(0, 10)}`,
         }));
         return { daysLeft, activity: 1 };
+      },
+    },
+
+    /**
+     * Mark lapsed subscriptions expired, and warn people whose term is nearly up.
+     *
+     * Access control does not depend on this job: `requireFeature` compares
+     * `expires_at` with now() on every request, so a day when this does not run
+     * never leaves a lapsed subscription working. What the job is for is the
+     * lists and counts staff look at, and the warning emails.
+     */
+    'expire-subscriptions': {
+      label: 'Subscription expiry',
+      description: 'Marks lapsed subscriptions expired and emails people whose term ends soon.',
+      enabled: true,
+      cron: '20 4 * * *',
+      timezone: 'Asia/Kolkata',
+      quiet: true,
+      async run() {
+        return db.withContext(SYSTEM, async (q) => {
+          const expired = await expireSubscriptions(q);
+
+          // One warning per subscription per milestone. The idempotency key
+          // carries the milestone, so the 30-day notice and the 7-day notice
+          // are different emails and neither can be sent twice.
+          let warned = 0;
+          for (const days of [30, 7]) {
+            const due = await q.many(
+              `SELECT s.id, s.expires_at, sp.name AS plan_name, u.email, u.name, o.id AS org_id
+                 FROM subscriptions s
+                 JOIN subscription_plans sp ON sp.id = s.plan_id
+                 JOIN users u ON u.id = s.user_id
+                 JOIN organizations o ON o.id = s.organization_id
+                WHERE s.status = 'active' AND u.is_active AND o.status = 'Active'
+                  AND s.expires_at > now()
+                  AND s.expires_at <= now() + ($1 || ' days')::interval`,
+              [String(days)]
+            );
+            for (const row of due) {
+              const when = new Date(row.expires_at).toISOString().slice(0, 10);
+              const sent = await enqueueEmail(q, {
+                orgId: row.org_id,
+                kind: 'subscription_notice',
+                to: row.email,
+                subject: `Your ${row.plan_name} subscription ends on ${when}`,
+                html: emailShell({
+                  title: 'Your subscription is ending soon',
+                  preheader: `${row.plan_name} ends on ${when}.`,
+                  bodyHtml: `
+                    <p style="font-size:15px;margin:0 0 12px;">Hello ${esc(row.name)},</p>
+                    <p style="font-size:14px;margin:0 0 18px;">Your <b>${esc(row.plan_name)}</b> subscription ends on ${esc(when)}. To keep it running, ask for a renewal from your dashboard and we will send you the amount to pay.</p>
+                    <p style="margin:0 0 18px;">${button('Open my subscriptions', `${baseUrl.replace(/\/$/, '')}/app/subscriptions`)}</p>`,
+                }),
+                idempotencyKey: `subscription-expiring:${row.id}:${days}`,
+              });
+              if (sent) warned += 1;
+            }
+          }
+          return { expired, warned, activity: expired + warned };
+        });
       },
     },
 

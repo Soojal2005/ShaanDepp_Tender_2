@@ -5,6 +5,7 @@ import { CLIENT_ROLES, STAFF_ROLES } from '../auth/permissions.js';
 import { destroyUserSessions } from '../auth/sessions.js';
 import { asyncHandler, badRequest, conflict, notFound } from '../errors.js';
 import { actorOf, audit } from '../services/audit.js';
+import { createFromOnboarding } from '../services/documents.js';
 import { queuePasswordReset } from '../services/accountEmails.js';
 import { seedSubscriberProfile } from '../services/alerts/profiles.js';
 import {
@@ -254,7 +255,8 @@ export function adminRoutes() {
       );
       const out = await withSystemDb(req, async (q) => {
         const enquiry = await q.maybeOne(
-          `SELECT id, organization_id, name, email, phone, company, gstin, address, city, state, industry, keywords, language
+          `SELECT id, organization_id, name, email, phone, company, gstin, address, city, state, industry, keywords, language,
+                  has_msme_certificate, msme_help_requested, document_service_slugs
              FROM enquiries WHERE id = $1 FOR UPDATE`,
           [enquiryId]
         );
@@ -305,14 +307,39 @@ export function adminRoutes() {
           });
         }
 
+        // What they asked us to build while registering becomes real requests
+        // now, because only now is there an account to attach them to. Inside
+        // this transaction on purpose: if anything here fails, the whole
+        // approval rolls back rather than creating an account whose requests
+        // were silently dropped. Staff accounts are skipped — the answers
+        // belong to a client business, not to a Shan-Deep login.
+        let documentRequests = { created: [] };
+        if (!isStaff) {
+          await q.query(
+            `UPDATE organizations
+                SET has_msme_certificate = coalesce($2, has_msme_certificate),
+                    msme_help_requested = msme_help_requested OR $3,
+                    updated_at = now()
+              WHERE id = $1`,
+            [targetOrgId, enquiry.has_msme_certificate, Boolean(enquiry.msme_help_requested)]
+          );
+          documentRequests = await createFromOnboarding(q, actorOf(req), {
+            orgId: targetOrgId,
+            userId: member.id,
+            slugs: enquiry.document_service_slugs ?? [],
+            msmeHelp: Boolean(enquiry.msme_help_requested),
+          });
+        }
+
         await q.query(
           `UPDATE enquiries SET organization_id = $1, status = 'Converted', converted_at = now() WHERE id = $2`,
           [targetOrgId, enquiryId]
         );
         await audit(q, actorOf(req), 'enquiry.convert', 'enquiry', enquiryId, {
           organizationId: targetOrgId, role: input.role, target: isStaff ? 'staff_org' : input.target,
+          documentRequests: documentRequests.created.length,
         });
-        return { organization, member };
+        return { organization, member, documentRequests: documentRequests.created };
       });
       res.status(201).json(out);
     })
@@ -365,11 +392,20 @@ export function adminRoutes() {
       const row = await withSystemDb(req, (q) =>
         q.one(
           `SELECT count(*) FILTER (WHERE kind = 'access_request' AND status = 'New')::int AS new_access_requests,
-                  count(*) FILTER (WHERE kind = 'general' AND status = 'New')::int AS new_general
+                  count(*) FILTER (WHERE kind = 'general' AND status = 'New')::int AS new_general,
+                  (SELECT count(*) FILTER (WHERE status = 'pending_review')::int
+                     FROM subscription_requests) AS new_subscriptions,
+                  (SELECT count(*) FILTER (WHERE status = 'requested')::int
+                     FROM document_requests) AS new_documents
              FROM enquiries`
         )
       );
-      res.json({ newAccessRequests: row.new_access_requests, newGeneral: row.new_general });
+      res.json({
+        newAccessRequests: row.new_access_requests,
+        newGeneral: row.new_general,
+        newSubscriptions: row.new_subscriptions,
+        newDocuments: row.new_documents,
+      });
     })
   );
 

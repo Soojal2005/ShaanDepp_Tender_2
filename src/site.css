@@ -237,3 +237,10 @@
   .site-nav-actions .lang-pill { flex-basis: 100%; }
   .site-nav-actions .btn { flex: 1; justify-content: center; white-space: nowrap; }
 }
+
+/* Onboarding questions on the registration form: optional, and visibly so. */
+.onboard-choice { border: 0; padding: 0; margin: 0 0 12px; display: flex; flex-direction: column; gap: 6px; }
+.onboard-choice legend { padding: 0; font-size: 13px; font-weight: 600; color: var(--slate-800); margin-bottom: 4px; }
+.onboard-docs { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); margin-bottom: 12px; }
+.onboard-doc { padding: 8px 10px; border: 1px solid #E4E0D6; border-radius: 8px; background: #fff; }
+.onboard-doc.on { border-color: #008F84; background: #F3FAF8; }

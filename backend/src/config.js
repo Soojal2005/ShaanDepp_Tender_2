@@ -234,6 +234,20 @@ const schema = z.object({
   // Scheduler (background jobs). On by default; set JOBS_ENABLED=off to run the API alone.
   JOBS_ENABLED: boolDefaultOn,
 
+  // Subscriptions. Gating is OFF until this is switched on, so a deploy can
+  // never take access away from an account that had it. With it off the server
+  // still works out what each person is entitled to and logs what it *would*
+  // have refused, which is how you check the mapping before enforcing it.
+  SUBSCRIPTION_ENFORCEMENT: bool,
+
+  // Payments. 'test' uses a built-in fake provider so the whole flow — order,
+  // checkout callback, webhook, activation — can be exercised before any
+  // credentials exist; 'live' talks to Razorpay and requires all three keys.
+  PAYMENTS_MODE: z.enum(['test', 'live']).default('test'),
+  RAZORPAY_KEY_ID: optionalString,
+  RAZORPAY_KEY_SECRET: optionalString,
+  RAZORPAY_WEBHOOK_SECRET: optionalString,
+
   // Serve the built website from this process. Default: on in production when ../dist exists.
   FRONTEND_DIR: optionalString,
   SERVE_FRONTEND: bool,
@@ -275,6 +289,12 @@ function load(env) {
       throw new Error('MAIL_MODE=live with MAIL_TRANSPORT=graph needs AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET and GRAPH_SENDER_MAILBOX.');
     }
   }
+  // Taking real money with a half-configured gateway is worse than not starting:
+  // orders would be created that no webhook could ever be verified against.
+  if (c.PAYMENTS_MODE === 'live' && !(c.RAZORPAY_KEY_ID && c.RAZORPAY_KEY_SECRET && c.RAZORPAY_WEBHOOK_SECRET)) {
+    throw new Error('PAYMENTS_MODE=live needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET.');
+  }
+
   // Password-reset and invitation emails embed PUBLIC_BASE_URL. If live mail goes
   // out while it still points at localhost, every "set your password" link is dead
   // for the recipient, so refuse to start rather than send broken links.
@@ -432,6 +452,14 @@ function load(env) {
       serve: c.SERVE_FRONTEND || isProd,
     }),
     jobsEnabled: c.JOBS_ENABLED,
+    subscriptions: Object.freeze({ enforce: c.SUBSCRIPTION_ENFORCEMENT }),
+    payments: Object.freeze({
+      mode: c.PAYMENTS_MODE,
+      live: c.PAYMENTS_MODE === 'live',
+      keyId: c.RAZORPAY_KEY_ID,
+      keySecret: c.RAZORPAY_KEY_SECRET,
+      webhookSecret: c.RAZORPAY_WEBHOOK_SECRET,
+    }),
     seedDemo: c.SEED_DEMO && !isProd,
     site: Object.freeze({
       whatsappNumber: c.WHATSAPP_NUMBER.replace(/\D/g, '').endsWith('8269868808') ? '919301039191' : c.WHATSAPP_NUMBER,

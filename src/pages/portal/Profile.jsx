@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { UserPlus } from 'lucide-react';
 import { can, useAuth } from '../../auth/AuthContext.jsx';
 import { isStrongPassword } from '../auth/ResetPassword.jsx';
@@ -103,6 +104,12 @@ function PlanSummary() {
           </dd>
         </dl>
       )}
+      {/* The tier above is the account's quota. What the person has actually
+          bought lives on its own screen, so point at it rather than leaving two
+          places that each tell half the story. */}
+      <p style={{ marginTop: 12 }}>
+        <Link className="btn btn-outline btn-sm" to="/app/subscriptions">{t('nav.subscriptions')}</Link>
+      </p>
     </Card>
   );
 }

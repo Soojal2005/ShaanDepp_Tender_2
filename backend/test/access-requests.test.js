@@ -84,7 +84,11 @@ describe('portal access requests', () => {
   it('counts new items per queue for the staff navigation, and keeps clients out', async () => {
     const summary = await platform.get('/admin/enquiries/summary');
     assert.equal(summary.status, 200);
-    assert.deepEqual(summary.body, { newAccessRequests: 1, newGeneral: 1 });
+    // One endpoint feeds every badge in the staff sidebar, so each new queue
+    // adds a key here rather than a second poll from the layout.
+    assert.deepEqual(summary.body, {
+      newAccessRequests: 1, newGeneral: 1, newSubscriptions: 0, newDocuments: 0,
+    });
     assert.equal((await manager.get('/admin/enquiries/summary')).status, 200);
     assert.equal((await subscriber.get('/admin/enquiries/summary')).status, 403);
     assert.equal((await anon(ctx.app).get('/admin/enquiries/summary')).status, 401);
