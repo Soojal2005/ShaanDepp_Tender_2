@@ -21,7 +21,7 @@ export default {
     documents: 'दस्तावेज़ बनवाएँ', subscriptions: 'सदस्यताएँ',
     adminSubscriptions: 'ग्राहक सदस्यताएँ', adminDocuments: 'दस्तावेज़ अनुरोध',
     desk: 'सबमिशन डेस्क', reports: 'रिपोर्ट और विश्लेषण', profile: 'प्रोफ़ाइल और योजना', help: 'सहायता',
-    website: 'कंपनी वेबसाइट', admin: 'प्रशासन', organizations: 'संगठन', plans: 'योजनाएं',
+    website: 'कंपनी वेबसाइट', admin: 'प्रशासन', organizations: 'संगठन', plans: 'योजनाएं एवं उत्पाद',
     masters: 'मास्टर सूचियाँ', ingestion: 'डेटा फ़ीड', mail: 'मेल कतार', jobs: 'बैकग्राउंड जॉब', accessRequests: 'पहुँच अनुरोध', enquiries: 'वेबसाइट पूछताछ', audit: 'ऑडिट लॉग', menu: 'मेनू',
     signOut: 'साइन आउट', home: 'होम', advanced: 'विस्तृत खोज',
     searchPlaceholder: 'टेंडर शीर्षक, विभाग, स्थान, BOQ आइटम या कीवर्ड खोजें...',

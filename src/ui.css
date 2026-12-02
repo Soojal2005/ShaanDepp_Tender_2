@@ -43,6 +43,8 @@ a { color: #1C1B18; }
 .form-grid .span-2 { grid-column: span 2; }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--slate-700); margin-bottom: 12px; }
 .check-row input { accent-color: #1C1B18; width: 16px; height: 16px; }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 4px 16px; }
+.section-gap { margin-top: 22px; }
 
 /* ---- Cards, notes, badges, states --------------------------------------- */
 .card { background: #fff; border: 1px solid #E4E0D6; border-radius: 14px; box-shadow: var(--card-shadow); margin-bottom: 18px; }

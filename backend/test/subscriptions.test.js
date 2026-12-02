@@ -353,3 +353,99 @@ describe('subscriptions', () => {
     assert.equal((await anon(ctx.app).post('/subscriptions/requests')).status, 401);
   });
 });
+
+describe('subscription product catalogue (admin)', () => {
+  let ctx, admin, buyer, orgId;
+
+  before(async () => {
+    ctx = await makeContext();
+    orgId = await createOrg(ctx.db, { name: 'Catalogue Co' });
+    await createUser(ctx.db, { orgId, email: 'cat-buyer@cat.test' });
+    admin = await signIn(ctx.app, 'admin@test.local');
+    buyer = await signIn(ctx.app, 'cat-buyer@cat.test');
+  });
+  after(async () => { await ctx.close(); });
+
+  it('lists the seeded products with their live counts, for staff only', async () => {
+    const res = await admin.get('/admin/subscriptions/plans');
+    assert.equal(res.status, 200);
+    const codes = res.body.plans.map((p) => p.code).sort();
+    assert.deepEqual(codes, ['alerts', 'analytics', 'web']);
+    const web = res.body.plans.find((p) => p.code === 'web');
+    assert.deepEqual(web.features.sort(), ['results:web', 'tenders:web']);
+    assert.equal(typeof web.activeSubscriptions, 'number');
+    assert.equal(web.isActive, true);
+    // A customer cannot reach the admin catalogue.
+    assert.equal((await buyer.get('/admin/subscriptions/plans')).status, 403);
+    assert.equal((await anon(ctx.app).get('/admin/subscriptions/plans')).status, 401);
+  });
+
+  it('offers the real feature keys for the editor', async () => {
+    const res = await admin.get('/admin/subscriptions/features');
+    assert.equal(res.status, 200);
+    const keys = res.body.features.map((f) => f.key).sort();
+    assert.deepEqual(keys, ['alerts:email', 'analytics:reports', 'results:web', 'tenders:web']);
+  });
+
+  it('edits a product without touching its code or anyone who has paid', async () => {
+    const before = (await admin.get('/admin/subscriptions/plans')).body.plans.find((p) => p.code === 'alerts');
+    const res = await admin.put(`/admin/subscriptions/plans/${before.id}`).send({
+      name: 'Tender Email Alerts (renamed)',
+      nameHi: 'टेंडर ईमेल अलर्ट',
+      description: 'Updated copy.',
+      descriptionHi: null,
+      features: ['alerts:email'],
+      sortOrder: 1,
+      isActive: true,
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.plan.name, 'Tender Email Alerts (renamed)');
+    assert.equal(res.body.plan.code, 'alerts', 'the code is unchanged');
+    // The customer-facing list reflects the new name.
+    const seen = (await buyer.get('/subscriptions/plans')).body.plans.find((p) => p.code === 'alerts');
+    assert.equal(seen.name, 'Tender Email Alerts (renamed)');
+  });
+
+  it('refuses a product that grants nothing or an unknown feature', async () => {
+    const alerts = (await admin.get('/admin/subscriptions/plans')).body.plans.find((p) => p.code === 'alerts');
+    assert.equal((await admin.put(`/admin/subscriptions/plans/${alerts.id}`)
+      .send({ name: 'x', features: [], sortOrder: 1 })).status, 400);
+    assert.equal((await admin.put(`/admin/subscriptions/plans/${alerts.id}`)
+      .send({ name: 'x', features: ['not:a:feature'], sortOrder: 1 })).status, 400);
+  });
+
+  it('retiring a product hides it from customers but keeps entitlement', async () => {
+    const analytics = (await admin.get('/admin/subscriptions/plans')).body.plans.find((p) => p.code === 'analytics');
+    assert.equal((await admin.put(`/admin/subscriptions/plans/${analytics.id}`).send({
+      name: analytics.name, features: analytics.features, sortOrder: analytics.sortOrder, isActive: false,
+    })).status, 200);
+    // Gone from the sellable list the customer sees...
+    const offered = (await buyer.get('/subscriptions/plans')).body.plans.map((p) => p.code);
+    assert.ok(!offered.includes('analytics'), 'a retired product is not offered');
+    // ...but still present, marked retired, in the admin catalogue.
+    const adminView = (await admin.get('/admin/subscriptions/plans')).body.plans.find((p) => p.code === 'analytics');
+    assert.equal(adminView.isActive, false);
+  });
+
+  it('adds a new product that reuses an existing feature key', async () => {
+    const res = await admin.post('/admin/subscriptions/plans').send({
+      code: 'alerts_plus', name: 'Alerts Plus', description: 'A second alerts tier.',
+      features: ['alerts:email'], sortOrder: 5,
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.plan.code, 'alerts_plus');
+    assert.equal(res.body.plan.activeSubscriptions, 0);
+    // A duplicate code is refused.
+    assert.equal((await admin.post('/admin/subscriptions/plans').send({
+      code: 'alerts_plus', name: 'Dup', features: ['alerts:email'],
+    })).status, 409);
+    // A bad code shape is refused.
+    assert.equal((await admin.post('/admin/subscriptions/plans').send({
+      code: '9bad', name: 'Bad', features: ['alerts:email'],
+    })).status, 400);
+    // A customer cannot create products.
+    assert.equal((await buyer.post('/admin/subscriptions/plans').send({
+      code: 'sneaky', name: 'Sneaky', features: ['alerts:email'],
+    })).status, 403);
+  });
+});

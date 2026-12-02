@@ -8,9 +8,10 @@
 import { Router } from 'express';
 import { requirePermission, withSystemDb } from '../auth/middleware.js';
 import { asyncHandler } from '../errors.js';
+import { FEATURES } from '../auth/features.js';
 import { actorOf } from '../services/audit.js';
 import { SOURCES, STATUSES, listAll, listServices, updateRequest } from '../services/documents.js';
-import { priceRequest, rejectRequest, remaining } from '../services/subscriptions.js';
+import { adminListPlans, createPlan, priceRequest, rejectRequest, remaining, updatePlan } from '../services/subscriptions.js';
 import { id, parse, z } from '../validate.js';
 
 // Same shape as the money validation the submission desk already uses.
@@ -18,9 +19,50 @@ const money = z.coerce.number().positive().max(1e9);
 
 const REQUEST_STATUSES = ['pending_review', 'priced', 'fulfilled', 'rejected', 'cancelled'];
 
+// The product's editable fields. `code` is validated in the service (immutable
+// on update), and `features` is checked there too against the real contract.
+const planBody = z.object({
+  name: z.string().trim().min(1).max(150),
+  nameHi: z.string().trim().max(150).nullish(),
+  description: z.string().trim().max(2000).nullish(),
+  descriptionHi: z.string().trim().max(2000).nullish(),
+  features: z.array(z.string()).min(1),
+  sortOrder: z.coerce.number().int().min(0).max(1000).default(0),
+});
+
 export function adminSubscriptionRoutes() {
   const r = Router();
   r.use(requirePermission('subscriptions:manage'));
+
+  // ---- The product catalogue ----------------------------------------------
+  // The three sellable plans (alerts / web / analytics) and any added later.
+  // Price is NOT here: it is set per request, because the client sells at a
+  // quoted price rather than a published one.
+
+  /** The features a product may grant, so the editor offers the real set. */
+  r.get('/features', (_req, res) => {
+    res.json({
+      features: Object.values(FEATURES).map((key) => ({ key })),
+    });
+  });
+
+  r.get('/plans', asyncHandler(async (req, res) => {
+    const plans = await withSystemDb(req, (q) => adminListPlans(q));
+    res.json({ plans });
+  }));
+
+  r.post('/plans', asyncHandler(async (req, res) => {
+    const body = parse(planBody.extend({ code: z.string().trim().min(2).max(40) }), req.body);
+    const plan = await withSystemDb(req, (q) => createPlan(q, actorOf(req), body));
+    res.status(201).json({ plan });
+  }));
+
+  r.put('/plans/:planId', asyncHandler(async (req, res) => {
+    const planId = parse(z.object({ planId: id }), req.params).planId;
+    const body = parse(planBody.extend({ isActive: z.boolean().default(true) }), req.body);
+    const plan = await withSystemDb(req, (q) => updatePlan(q, actorOf(req), planId, body));
+    res.json({ plan });
+  }));
 
   /** The pricing queue: who asked for what, and where it has got to. */
   r.get('/requests', asyncHandler(async (req, res) => {

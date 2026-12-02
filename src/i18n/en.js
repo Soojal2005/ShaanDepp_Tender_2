@@ -21,7 +21,7 @@ export default {
     documents: 'Build Document', subscriptions: 'Subscriptions',
     adminSubscriptions: 'Client Subscriptions', adminDocuments: 'Document Requests',
     desk: 'Submission Desk', reports: 'Reports & Analytics', profile: 'Profile & Plans', help: 'Help & Support',
-    website: 'Company Website', admin: 'Administration', organizations: 'Organizations', plans: 'Plans',
+    website: 'Company Website', admin: 'Administration', organizations: 'Organizations', plans: 'Plans & Products',
     masters: 'Master Lists', ingestion: 'Data Feeds', mail: 'Mail Queue', jobs: 'Background Jobs', accessRequests: 'Access Requests', enquiries: 'Website Enquiries', audit: 'Audit Log', menu: 'Menu',
     signOut: 'Sign out', home: 'Home', advanced: 'Advanced search',
     searchPlaceholder: 'Search tender title, department, location, BOQ items, keywords...',

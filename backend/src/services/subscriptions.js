@@ -15,6 +15,7 @@
  */
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit } from './audit.js';
+import { isFeature } from '../auth/features.js';
 import { paymentProvider } from './payments/provider.js';
 
 const DAY_MS = 86_400_000;
@@ -77,6 +78,110 @@ export async function listPlans(q, { includeInactive = false } = {}) {
       ORDER BY sort_order, id`
   );
   return rows.map(planView);
+}
+
+/**
+ * The admin catalogue view of one product: everything `planView` carries, plus
+ * the management columns and how many people are on it right now, so retiring or
+ * re-mapping a product is never a decision made blind.
+ */
+export const adminPlanView = (r) => ({
+  ...planView(r),
+  sortOrder: r.sort_order,
+  isActive: r.is_active,
+  activeSubscriptions: Number(r.active_subscriptions ?? 0),
+  openRequests: Number(r.open_requests ?? 0),
+});
+
+/** Every product, active or not, for the admin screen. */
+export async function adminListPlans(q) {
+  const rows = await q.many(
+    `SELECT sp.*,
+            (SELECT count(*) FROM subscriptions s
+              WHERE s.plan_id = sp.id AND s.status = 'active' AND s.expires_at > now()) AS active_subscriptions,
+            (SELECT count(*) FROM subscription_requests r
+              WHERE r.plan_id = sp.id AND r.status IN ('pending_review', 'priced')) AS open_requests
+       FROM subscription_plans sp
+      ORDER BY sp.sort_order, sp.id`
+  );
+  return rows.map(adminPlanView);
+}
+
+/**
+ * The customer-facing fields a product is built from. `features` is the one that
+ * decides access, so it is validated hard: every entry must be a known feature
+ * key (the contract in auth/features.js) and there must be at least one, or the
+ * product would sell nothing. Hindi copy is optional — the portal falls back to
+ * the English when it is blank.
+ */
+function cleanPlanFields(input) {
+  const str = (v, max) => {
+    const s = (v ?? '').toString().trim();
+    return s.length ? s.slice(0, max) : null;
+  };
+  const name = str(input.name, 150);
+  if (!name) throw badRequest('A product needs a name.');
+  const features = Array.isArray(input.features) ? [...new Set(input.features.map((f) => String(f)))] : [];
+  if (!features.length) throw badRequest('A product must grant at least one feature.');
+  const unknown = features.filter((f) => !isFeature(f));
+  if (unknown.length) throw badRequest(`Unknown feature${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}.`);
+  const sortOrder = Number.isFinite(Number(input.sortOrder)) ? Math.trunc(Number(input.sortOrder)) : 0;
+  return {
+    name,
+    nameHi: str(input.nameHi, 150),
+    description: str(input.description, 2000),
+    descriptionHi: str(input.descriptionHi, 2000),
+    features,
+    sortOrder,
+  };
+}
+
+/** Add a sellable product. `code` is its stable key and cannot change later. */
+export async function createPlan(q, actor, input) {
+  const code = (input.code ?? '').toString().trim().toLowerCase();
+  if (!/^[a-z][a-z0-9_]{1,39}$/.test(code)) {
+    throw badRequest('Give the product a short code: a letter, then letters, digits or underscores.');
+  }
+  const fields = cleanPlanFields(input);
+  const exists = await q.maybeOne('SELECT 1 FROM subscription_plans WHERE code = $1', [code]);
+  if (exists) throw conflict(`A product with the code "${code}" already exists.`);
+  const row = await q.one(
+    `INSERT INTO subscription_plans (code, name, name_hi, description, description_hi, features, sort_order, is_active)
+     VALUES ($1, $2, $3, $4, $5, $6::text[], $7, true) RETURNING *`,
+    [code, fields.name, fields.nameHi, fields.description, fields.descriptionHi, fields.features, fields.sortOrder]
+  );
+  await audit(q, actor, 'subscription_plan.create', 'subscription_plan', row.id, { code, features: fields.features });
+  return adminPlanView({ ...row, active_subscriptions: 0, open_requests: 0 });
+}
+
+/**
+ * Edit a product. The `code` is deliberately not editable — it is what the
+ * features gate, the backfill and every existing request refer to.
+ *
+ * Deactivating a product only stops it being sold: entitlement is computed from
+ * `expires_at`, never from `is_active`, so no one who has already paid loses
+ * access. Re-mapping `features` IS a live change to what every active holder can
+ * reach — that is the documented mechanism (see auth/features.js), so it is
+ * allowed, validated, and audited rather than hidden.
+ */
+export async function updatePlan(q, actor, planId, input) {
+  const fields = cleanPlanFields(input);
+  const isActive = input.isActive !== false;
+  const row = await q.maybeOne(
+    `UPDATE subscription_plans
+        SET name = $2, name_hi = $3, description = $4, description_hi = $5,
+            features = $6::text[], sort_order = $7, is_active = $8
+      WHERE id = $1 RETURNING *`,
+    [planId, fields.name, fields.nameHi, fields.description, fields.descriptionHi, fields.features, fields.sortOrder, isActive]
+  );
+  if (!row) throw notFound('Product not found');
+  await audit(q, actor, 'subscription_plan.update', 'subscription_plan', planId, { code: row.code, features: fields.features, isActive });
+  const counts = await q.one(
+    `SELECT (SELECT count(*) FROM subscriptions s WHERE s.plan_id = $1 AND s.status = 'active' AND s.expires_at > now()) AS active_subscriptions,
+            (SELECT count(*) FROM subscription_requests r WHERE r.plan_id = $1 AND r.status IN ('pending_review','priced')) AS open_requests`,
+    [planId]
+  );
+  return adminPlanView({ ...row, ...counts });
 }
 
 /** Everything one person needs to see on their own subscriptions screen. */
