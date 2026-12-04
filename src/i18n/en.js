@@ -440,8 +440,15 @@ export default {
       otpVerify: 'Verify email', otpVerifying: 'Verifying...', otpVerified: 'Email verified', otpInvalid: 'That code is invalid or has expired.', otpVerifyFirst: 'Verify your email to continue.' },
     sent: 'Thank you. Our team will contact you shortly.', callUs: 'Call us', chat: 'Chat on WhatsApp', waText: 'Hello, I would like to know more about: {service}',
     aboutTitle: 'About Shan-Deep Management Advisory',
-    aboutBody: ['Shan-Deep Management Advisory is a Bhopal-based advisory firm that helps businesses with government tenders and the registrations, certifications and filings that go with them.', 'We pair a tender intelligence platform with a team that prepares and submits bids, so that finding a tender and winning it are handled by the same people.', 'The portal is built and operated for us by Synquic, and every email it sends goes out from our own mailbox.'],
-    aboutPoints: ['Tender information and bidding support', 'GeM, business setup, compliance and certification', 'One team from first alert to final payment'],
+    aboutBody: ['SHAN-DEEP MANAGEMENT ADVISORY is a Bhopal-based independent consultancy. We help Indian manufacturers, traders, service providers and entrepreneurs access public procurement and grow in private markets.'],
+    aboutSections: [
+      { title: 'GeM Seller Onboarding', body: 'GeM was launched on 9 August 2016 by then Commerce and Industry Minister Nirmala Sitharaman. Under GFR Rule 149, ministries and departments must procure through GeM when eligible goods or services are available there. We assist with seller verification, applicable caution money, OEM and brand approvals, vendor assessment and catalogue publication.' },
+      { title: 'Tender Intelligence and Bid Readiness', body: 'We verify central and state tender notices, technical specifications, eligibility and amendments. Alerts, dashboard access, Excel data, project and award analysis, and monthly reports help suppliers shortlist opportunities. We assist with bid preparation, submission and reverse auctions.' },
+      { title: 'Entrepreneurship, Business Setup and Compliance', body: 'Inspired by Make in India, we help entrepreneurs set up enterprises that can create jobs. We advise on entity structure and assist with registration documents, ROC filings, Udyam, GST, licences, ISO certification coordination and DPIIT recognition applications for eligible businesses.' },
+      { title: 'Post-Award Order Management and Payments', body: 'After award, we help suppliers organize inspection and delivery records, document buyer acceptance, prepare invoices and track payments through applicable GeM and PFMS workflows.' },
+      { title: 'Open-Market Growth and Digital Sales', body: 'We help clients identify private buyers, assess competitors, qualify leads and improve sales processes through management reviews, virtual demonstrations and structured follow-up.' },
+    ],
+    aboutContact: 'Shantanu Trivedi | Proprietor & Business Management Consultant ? Phone: +91 79743 92235 ? WhatsApp: +91 93010 39191 ? shantanu.trivedi@procure-brain.com ? Willow B302, Spring Valley Dew, Katara Hills, Bhopal, Madhya Pradesh 462043',
     lp: {
       // Hero
       heroLine1: 'Find government tenders.', heroLine2: 'Win with confidence.',
