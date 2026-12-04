@@ -652,3 +652,31 @@ roughly 170 ms because the facet counts no longer re-run.
   revisiting as the catalogue grows.
 - `VITE_*` variables are read when `vite build` runs, not at runtime — they must
   be present in the build environment, not only on the host.
+
+---
+
+## Phase D — Tender Results (Award of Contract) from the portals  🟡 SHIPPED, OFF (needs one live-verification pass)
+
+**Goal:** populate the existing **Results** page (who won each tender, contract value, L1/L2 bidders) directly from the portals' *public* Award-of-Contract (AOC) pages — a source independent of the Tenderbook vendor feed and the Excel upload, both of which already feed the same `historical_awards` table.
+
+Nothing on the **read/display** side changed: the Results page, `/results` API, Excel export, rate analysis and bidder profiles already query `historical_awards` with **no provider filter**, so a crawled award shows up there automatically. Storage (`historical_awards` + `award_bidders`, `ingestion_runs.kind='results'`) and every portal's provider row already existed — **no DB migration was needed.**
+
+| Change | File | Status |
+|---|---|---|
+| Pure AOC parsers (`parseAocListPage`, `parseAocDetail`) + `looksLikeCaptcha` | [sources/cppp/aoc.js](../backend/src/services/ingestion/sources/cppp/aoc.js) | ✅ new, unit-tested against fixtures |
+| `normalizeCpppAward` (scraped AOC row → award record; L1 = awarded bidder) | [sources/cppp/normalize.js](../backend/src/services/ingestion/sources/cppp/normalize.js) | ✅ |
+| `results()` + `report()` on the browser client (navigates the AOC listing, **detects and refuses captcha**, optional per-row detail capture) | [sources/cppp/browser.js](../backend/src/services/ingestion/sources/cppp/browser.js) | ✅ |
+| New job **`crawl-gepnic-results`** (sweeps plain GePNIC portals, `kind:'results'`) | [jobs/definitions.js](../backend/src/jobs/definitions.js) | ✅ OFF by default |
+| New env block (`CRAWLER_RESULTS_*`, `CRAWLER_CPPP_AOC_*`) | [config.js](../backend/src/config.js), [.env.example](../.env.example) | ✅ |
+| Tests (parsers, captcha, normalizer, runner end-to-end, job wiring) | [crawler.cppp.results.test.js](../backend/test/crawler.cppp.results.test.js) | ✅ 13/13 pass |
+
+**Guardrails honoured:** public data only; **a captcha-gated AOC view is detected and skipped (never solved)** and the run records why in `ingestion_runs.health.source.aoc`; an unpublished figure stays `NULL` (`rate_status='not_published'`), never zero/estimated.
+
+**Why it ships OFF.** The exact AOC page path, table id and column wording differ across the ~45 GePNIC deployments and **could not be verified against a live portal** at author time (eprocure.gov.in / etenders.gov.in were in emergency maintenance — every URL returned a 447-char maintenance notice). The parser is header-text driven and tolerant of ordering/wording, and the page path/link text/table id are **configurable** (`CRAWLER_CPPP_AOC_PATH`, `CRAWLER_CPPP_AOC_LINK`, `CRAWLER_CPPP_AOC_TABLE_SELECTOR`), so the verification pass tunes values — no code change expected.
+
+### Live-verification pass (do this once the portal is back up)
+1. Open a GePNIC portal (e.g. `https://eprocure.gov.in/eprocure/app`) and find the **public** page that lists *awarded* tenders (look for "Award of Contract" / "AOC" / "Tender Status"). Confirm it lists rows **without a captcha**.
+   - If the AOC list (or its detail) is **only** reachable behind a verification code, STOP — this source is not usable under our no-captcha guardrail; stay on the Tenderbook feed / Excel upload for results.
+2. Note its URL path and set `CRAWLER_CPPP_AOC_PATH` (and, if it opens on a menu, `CRAWLER_CPPP_AOC_LINK`); note the results table's `id` and set `CRAWLER_CPPP_AOC_TABLE_SELECTOR`.
+3. Dry-run one portal: `runJob(db, jobs, 'crawl-gepnic-results', { args: { only: 'cppp' } })` (admin "run now"). Check `ingestion_runs` for that provider: `health.source.aoc` (rows/captcha/note), `inserted`, `warnings`.
+4. If rows land correctly, set **`CRAWLER_RESULTS_ENABLED=on`** (with `CRAWLER_ENABLED=on`) to schedule the sweep. First watch one or two runs before leaving it on for all portals.

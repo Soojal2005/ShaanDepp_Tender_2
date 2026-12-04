@@ -19,6 +19,7 @@ import { config } from '../../../../config.js';
 import { log } from '../../../../log.js';
 import { SourceError } from '../../tenderbook.js';
 import { applyTenderDetail, parseCorrigendumList, parseListPage } from './cppp.js';
+import { looksLikeCaptcha, parseAocDetail, parseAocListPage } from './aoc.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -52,12 +53,24 @@ export function createCpppBrowserClient(opts = {}) {
     fetchDetails = config.crawler?.fetchDetails ?? false,
     maxDetails = config.crawler?.maxDetails ?? 60,
     knownSourceIds = null,
+    // Award-of-Contract (results) crawl settings. The page path, link text and
+    // table id are provisional and configurable (CRAWLER_CPPP_AOC_*) because
+    // they could not be verified against a live portal at author time; see
+    // aoc.js. The job that calls results() is OFF until that verification pass.
+    aocPath = config.crawler?.cppp?.aocPath ?? '/eprocure/app?page=WebTenderStatusLists&service=page',
+    aocLinkText = config.crawler?.cppp?.aocLink ?? 'Award of Contract',
+    aocTableSelector = config.crawler?.cppp?.aocTableSelector ?? tableSelector,
+    resultsMaxPages = config.crawler?.results?.maxPages ?? 20,
+    resultsFetchDetails = config.crawler?.results?.fetchDetails ?? true,
+    resultsMaxDetails = config.crawler?.results?.maxDetails ?? 60,
     headless = true,
     launchImpl = null, // tests inject a fake { launch } here
   } = opts;
 
   // Filled by tenders() from the portal home page; read back by corrigenda().
   let lastCorrigenda = [];
+  // Filled by results(); surfaced through report() into the run's health json.
+  let aocReport = null;
 
   async function getBrowser() {
     if (launchImpl) return launchImpl();
@@ -240,11 +253,154 @@ export function createCpppBrowserClient(opts = {}) {
   }
 
   /**
+   * Read the portal's PUBLIC Award-of-Contract (AOC) listing — who won each
+   * tender and, where the portal publishes it, the contract value and bidders.
+   * Same client interface as tenders(): returns { content, totalElements,
+   * totalPages, page } so it drops straight into runIngestion({ kind: 'results' }).
+   *
+   * Captcha policy: if the AOC listing (or an AOC detail page) is a NIC
+   * verification-code screen, we DO NOT solve it. We record that in report() and
+   * return what we have (usually nothing), so the run shows a clear warning
+   * instead of silently failing or crossing the captcha line.
+   */
+  async function results({ page = 0 } = {}) {
+    if (page > 0) return { content: [], totalElements: 0, totalPages: 1, page };
+    aocReport = { rows: 0, detailsFetched: 0, captcha: false, note: null };
+
+    const browser = await getBrowser();
+    try {
+      const ctx = await browser.newContext({ locale: 'en-IN' });
+      const pg = await ctx.newPage();
+
+      const aocUrl = new URL(aocPath, baseUrl).toString();
+      const settle = async () => {
+        await pg.waitForLoadState('domcontentloaded', { timeout: timeoutMs }).catch(() => {});
+        await pg.waitForTimeout(2500);
+      };
+      await pg.goto(aocUrl, { waitUntil: 'commit', timeout: timeoutMs }).catch(() => {});
+      await settle();
+
+      // If the portal sends us to a menu/home instead of the AOC list, follow
+      // the AOC link by its visible text.
+      const hasRows = async () => pg.$eval(aocTableSelector, (t) => t.querySelectorAll('tr').length > 1).catch(() => false);
+      if (!(await hasRows())) {
+        const link = pg.getByRole('link', { name: new RegExp(aocLinkText, 'i') }).first();
+        if (await link.count().catch(() => 0)) {
+          await link.click({ timeout: timeoutMs }).catch(() => {});
+          await settle();
+        }
+      }
+
+      // Captcha gate: never solved. Back off and report it.
+      if (looksLikeCaptcha(await pg.content())) {
+        aocReport.captcha = true;
+        aocReport.note = 'AOC listing is behind a verification code (captcha); not read — we never solve captchas.';
+        log.info('gepnic AOC listing is captcha-gated; skipping', { baseUrl });
+        return { content: [], totalElements: 0, totalPages: 1, page: 0 };
+      }
+
+      const byId = new Map();
+      const absorb = (html) => {
+        for (const row of parseAocListPage(html, baseUrl, { tableSelector: aocTableSelector })) {
+          if (state && !row.state) row.state = state;
+          if (row.tenderId && !byId.has(row.tenderId)) byId.set(row.tenderId, row);
+        }
+      };
+      absorb(await pg.content());
+
+      if (!byId.size) {
+        // A table that rendered only its header means this portal simply has no
+        // AOC rows on this view; a missing table means the layout/path moved.
+        const headerOnly = await pg.$eval(aocTableSelector, (t) => t.querySelectorAll('tr').length > 0).catch(() => false);
+        aocReport.note = headerOnly
+          ? 'No AOC rows on the listing for this portal.'
+          : 'AOC listing table not found — the page path or layout may differ for this portal (see CRAWLER_CPPP_AOC_PATH).';
+        log.info('gepnic AOC listing empty', { baseUrl, headerOnly });
+        return { content: [], totalElements: 0, totalPages: 1, page: 0 };
+      }
+
+      // Walk the pager within the same session (same sliding-window scheme as
+      // the tender listing).
+      for (let p = 2; p <= resultsMaxPages; p++) {
+        const href = await pg.$$eval('a', (as, n) => {
+          const numbered = as.find((x) => new RegExp(`[?&]sp=${n}(?:&|$)`).test(x.href) && /sp=A/i.test(x.href));
+          if (numbered) return numbered.href;
+          const forward = as.find((x) => /TablePages\.linkFwd/i.test(x.href));
+          return forward ? forward.href : null;
+        }, p).catch(() => null);
+        if (!href) break;
+        const before = byId.size;
+        let loaded = false;
+        for (let attempt = 0; attempt < 2 && !loaded; attempt++) {
+          if (requestDelayMs) await sleep(requestDelayMs);
+          loaded = await pg.goto(href, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).then(() => true).catch(() => false);
+        }
+        if (!loaded) break;
+        await pg.waitForSelector(`${aocTableSelector} tr`, { timeout: timeoutMs }).catch(() => {});
+        absorb(await pg.content());
+        if (byId.size === before) break; // end of list
+      }
+
+      // Detail capture: open each AOC row's own page in the live session for the
+      // awarded bidder, contract value and the bidders table. The FIRST captcha
+      // stops all detail fetching — the listing-level award rows are still kept.
+      if (resultsFetchDetails) {
+        let left = resultsMaxDetails;
+        const links = await pg.$$eval(`${aocTableSelector} tr`, (trs) => trs.map((tr) => {
+          const a = tr.querySelector('a[href]');
+          if (!a) return null;
+          const text = (tr.innerText || '').replace(/\s+/g, ' ');
+          const tokens = (text.match(/\[([^\]]+)\]/g) || []).map((t) => t.slice(1, -1).trim()).filter(Boolean);
+          if (!tokens.length) return null;
+          return { tenderId: tokens[tokens.length - 1], href: a.href };
+        }).filter(Boolean)).catch(() => []);
+        for (const { tenderId, href } of links) {
+          if (left <= 0 || aocReport.captcha) break;
+          const row = byId.get(tenderId);
+          if (!row) continue;
+          left--;
+          let dp;
+          try {
+            dp = await ctx.newPage();
+            await dp.goto(href, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+            await dp.waitForTimeout(600);
+            const html = await dp.content();
+            if (looksLikeCaptcha(html)) {
+              aocReport.captcha = true;
+              aocReport.note = 'AOC detail pages are captcha-gated; listing-level awards kept, bidder/value not read.';
+              log.info('gepnic AOC detail is captcha-gated; stopping detail capture', { baseUrl });
+            } else {
+              const detail = parseAocDetail(html);
+              for (const [k, v] of Object.entries(detail)) if (v !== null && v !== undefined && v !== '') row[k] = v;
+              aocReport.detailsFetched++;
+            }
+          } catch (err) {
+            log.warn('gepnic AOC detail fetch failed', { baseUrl, tenderId, error: err.message });
+          } finally {
+            if (dp) await dp.close().catch(() => {});
+            if (requestDelayMs) await sleep(requestDelayMs);
+          }
+        }
+      }
+
+      const content = [...byId.values()];
+      aocReport.rows = content.length;
+      log.info('gepnic AOC crawl complete', { baseUrl, rows: content.length, details: aocReport.detailsFetched });
+      return { content, totalElements: content.length, totalPages: 1, page: 0 };
+    } finally {
+      await browser.close().catch(() => {});
+    }
+  }
+
+  /**
    * The corrigenda read from the portal home page during the last `tenders()`
    * call. The crawl job matches them to stored tenders by reference number,
    * which also reaches tenders outside the closing window this crawl walked.
    */
   const corrigenda = () => lastCorrigenda;
 
-  return { tenders, corrigenda };
+  // Progress from the last results() call, kept with the run (ingestion_runs.health).
+  const report = () => (aocReport ? { aoc: aocReport } : null);
+
+  return { tenders, corrigenda, results, report };
 }

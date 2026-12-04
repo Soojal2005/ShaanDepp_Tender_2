@@ -20,7 +20,7 @@ import { pruneExpiredTenders } from '../services/ingestion/prune.js';
 import { createTenderbookClient } from '../services/ingestion/tenderbook.js';
 import { createCpppClient } from '../services/ingestion/sources/cppp/cppp.js';
 import { createCpppBrowserClient } from '../services/ingestion/sources/cppp/browser.js';
-import { normalizeCorrigendum, normalizeCpppTender } from '../services/ingestion/sources/cppp/normalize.js';
+import { normalizeCorrigendum, normalizeCpppAward, normalizeCpppTender } from '../services/ingestion/sources/cppp/normalize.js';
 import { portalById, portalClientOptions, sweepPortals } from '../services/ingestion/sources/cppp/portals.js';
 import { GEM_BASE_URL, createGemClient } from '../services/ingestion/sources/gem/gem.js';
 import { normalizeGemTender } from '../services/ingestion/sources/gem/normalize.js';
@@ -87,6 +87,10 @@ export function createJobs(db, deps = {}) {
     // its own job, so the shared sweep leaves it out.
     portals = sweepPortals(),
   } = deps;
+
+  // Null-safe interval for the AOC results crawl (tests may pass a partial
+  // `crawler` dep without a `results` block).
+  const resultsIntervalMinutes = crawler.results?.intervalMinutes ?? 720;
 
   return {
     ingest: {
@@ -250,6 +254,52 @@ export function createJobs(db, deps = {}) {
           enrichment,
           activity: r.inserted + r.updated + (enrichment?.filled ?? 0),
         };
+      },
+    },
+
+    'crawl-gepnic-results': {
+      label: 'Government portal results crawl (AOC)',
+      description: 'Reads the public Award-of-Contract (AOC) listing from each GePNIC portal — who won each tender and, where published, the contract value and bidders — and records them as tender results. Never solves a captcha; a captcha-gated AOC view is skipped and reported. OFF until verified against a live portal.',
+      enabled: Boolean(crawler.enabled && crawler.results?.enabled),
+      // Recover a missed crawl after a cold start (see scheduler catch-up).
+      catchUp: true,
+      intervalMinutes: resultsIntervalMinutes,
+      cron: resultsIntervalMinutes >= 60 ? `0 */${Math.max(1, Math.round(resultsIntervalMinutes / 60))} * * *` : `*/${resultsIntervalMinutes} * * * *`,
+      timezone: 'Asia/Kolkata',
+      async run({ only } = {}) {
+        // Only plain GePNIC portals (no bespoke adapter) have the AOC flow, and
+        // only the browser engine implements results(). GeM has its own job and
+        // is already excluded from `portals` (sweepPortals).
+        const targets = (only ? portals.filter((p) => p.id === only) : portals).filter((p) => !p.adapter);
+        const out = [];
+        let inserted = 0;
+        let updated = 0;
+        const gap = crawler.requestDelayMs ?? 1500;
+        for (let i = 0; i < targets.length; i++) {
+          const portal = targets[i];
+          if (i) await sleep(gap);
+          const client = makeCrawlerClient(portal);
+          if (typeof client.results !== 'function') {
+            out.push({ portal: portal.id, status: 'skipped', reason: 'no AOC flow (http engine / adapter)' });
+            continue;
+          }
+          const normalize = (dto) => normalizeCpppAward(portal.state ? { state: portal.state, ...dto } : dto);
+          let r = null;
+          let error = null;
+          for (let attempt = 0; attempt < 2 && !r; attempt++) {
+            if (attempt) await sleep(gap);
+            try { r = await runIngestion(db, { providerId: portal.id, kind: 'results', trigger: 'schedule', client, normalize }); error = null; }
+            catch (err) { error = err.message; r = null; log.warn('portal results crawl error', { portal: portal.id, attempt, error: err.message }); }
+          }
+          if (r) {
+            inserted += r.inserted; updated += r.updated;
+            out.push({ portal: portal.id, status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors, note: r.warnings?.[0] ?? null });
+          } else {
+            out.push({ portal: portal.id, status: 'failed', error });
+          }
+        }
+        const failed = out.filter((r) => r.status === 'failed').length;
+        return { portals: targets.length, failed, inserted, updated, activity: inserted + updated, results: out };
       },
     },
 

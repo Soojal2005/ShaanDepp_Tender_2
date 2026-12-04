@@ -144,6 +144,26 @@ const schema = z.object({
   CRAWLER_FETCH_DETAILS: boolDefaultOn,
   CRAWLER_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
 
+  // Award-of-Contract (tender results) crawl. Reads each GePNIC portal's PUBLIC
+  // AOC listing — who won and the contract value — into the Results page, the
+  // same place the vendor feed and Excel uploads land. OFF by default: the exact
+  // AOC page path/table wording vary across portals and need one live
+  // verification pass (the central portal was in maintenance at author time).
+  // The crawler never solves a captcha; a captcha-gated AOC view is reported and
+  // skipped, not bypassed.
+  CRAWLER_RESULTS_ENABLED: bool,
+  CRAWL_RESULTS_INTERVAL_MINUTES: z.coerce.number().int().min(30).default(720),
+  CRAWLER_RESULTS_MAX_PAGES: z.coerce.number().int().min(1).max(2000).default(20),
+  // Open each AOC row's page for the bidder list + contract value, bailing the
+  // moment a captcha appears. Set off to keep only the listing-level award rows.
+  CRAWLER_RESULTS_FETCH_DETAILS: boolDefaultOn,
+  CRAWLER_RESULTS_MAX_DETAILS: z.coerce.number().int().min(0).default(60),
+  // Provisional AOC page path / menu-link text / table id (see aoc.js). Tune
+  // these during the live-verification pass rather than editing code.
+  CRAWLER_CPPP_AOC_PATH: z.string().default('/eprocure/app?page=WebTenderStatusLists&service=page'),
+  CRAWLER_CPPP_AOC_LINK: z.string().default('Award of Contract'),
+  CRAWLER_CPPP_AOC_TABLE_SELECTOR: z.string().default('#table'),
+
   // GeM (Government e-Marketplace, bidplus.gem.gov.in) bid crawler. Runs as its
   // own job whenever the crawler is on; GEM_ENABLED=off skips GeM only.
   GEM_ENABLED: boolDefaultOn,
@@ -375,6 +395,13 @@ function load(env) {
       fetchDetails: c.CRAWLER_FETCH_DETAILS,
       maxPages: c.CRAWLER_MAX_PAGES,
       timeoutMs: c.CRAWLER_TIMEOUT_MS,
+      results: Object.freeze({
+        enabled: c.CRAWLER_RESULTS_ENABLED,
+        intervalMinutes: c.CRAWL_RESULTS_INTERVAL_MINUTES,
+        maxPages: c.CRAWLER_RESULTS_MAX_PAGES,
+        fetchDetails: c.CRAWLER_RESULTS_FETCH_DETAILS,
+        maxDetails: c.CRAWLER_RESULTS_MAX_DETAILS,
+      }),
       cppp: Object.freeze({
         baseUrl: c.CRAWLER_CPPP_URL.replace(/\/$/, ''),
         listPath: c.CRAWLER_CPPP_LIST_PATH,
@@ -382,6 +409,9 @@ function load(env) {
         listLinkText: c.CRAWLER_CPPP_LIST_LINK,
         closingWindowLink: c.CRAWLER_CPPP_CLOSING_WINDOW,
         tableSelector: c.CRAWLER_CPPP_TABLE_SELECTOR,
+        aocPath: c.CRAWLER_CPPP_AOC_PATH,
+        aocLink: c.CRAWLER_CPPP_AOC_LINK,
+        aocTableSelector: c.CRAWLER_CPPP_AOC_TABLE_SELECTOR,
       }),
     }),
     gem: Object.freeze({

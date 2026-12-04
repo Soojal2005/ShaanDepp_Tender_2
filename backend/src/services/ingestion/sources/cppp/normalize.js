@@ -101,6 +101,84 @@ export function normalizeCpppTender(dto) {
 }
 
 /**
+ * Turn a scraped GePNIC Award-of-Contract row (see aoc.js) into the same award
+ * record `upsertAward` stores, so a crawled result is handled identically to a
+ * vendor-API or Excel result and shows up on the Results page unchanged.
+ *
+ * The project rule holds: a figure the portal did not publish stays NULL. L1 is
+ * the awarded bidder — identified by the row's "awarded to" name when given,
+ * else the rank-1 bidder from the bidders table — never guessed from the lowest
+ * amount alone.
+ *
+ * @param {object} dto a row from parseAocListPage, optionally merged with parseAocDetail
+ * @returns {{ record: object, problems: string[] }}
+ */
+export function normalizeCpppAward(dto) {
+  const problems = [];
+  const sourceId = cleanText(dto.tenderId ?? dto.refNo);
+  const title = cleanText(dto.title ?? dto.workDescription)
+    ?? (cleanText(dto.refNo) ? `Tender ${cleanText(dto.refNo)}` : null);
+  if (!sourceId) problems.push('missing tender id');
+  if (!title) problems.push('missing title');
+
+  const awardedName = cleanText(dto.awardedTo);
+  const awardedKey = awardedName ? awardedName.toLowerCase() : null;
+
+  const bidders = (Array.isArray(dto.bidders) ? dto.bidders : [])
+    .map((b) => {
+      const name = cleanText(b.name);
+      const amount = toMoney(b.amount ?? b.amountText);
+      const rank = Number.isInteger(b.rank) && b.rank > 0 ? b.rank : null;
+      return {
+        name,
+        amount,
+        rank,
+        technicallyQualified: b.technicallyQualified === true ? true : b.technicallyQualified === false ? false : null,
+        // L1 = the awarded bidder: a name match with "awarded to" wins; else rank 1.
+        isL1: Boolean((awardedKey && name && name.toLowerCase() === awardedKey) || rank === 1),
+      };
+    })
+    .filter((b) => b.name);
+
+  const l1 = bidders.find((b) => b.isL1) ?? null;
+  const l2 = bidders.filter((b) => !b.isL1 && b.rank === 2)[0] ?? null;
+  const l1Amount = l1?.amount ?? null;
+  const awardedValue = toMoney(dto.contractValue) ?? l1Amount;
+  const winnerName = awardedName ?? l1?.name ?? null;
+
+  return {
+    problems,
+    record: {
+      sourceId,
+      tenderRef: cleanText(dto.refNo ?? dto.tenderId),
+      sourceTenderRef: cleanText(dto.tenderId),
+      title,
+      department: departmentFrom(dto.organisationChain),
+      category: cleanText(dto.category),
+      state: cleanText(dto.state),
+      city: cleanText(dto.city) ? titleCase(cleanText(dto.city)) : null,
+      estimatedValue: toMoney(dto.estimatedValue ?? dto.tenderValue),
+      awardedValue,
+      winnerName,
+      l1Amount: l1Amount ?? (winnerName && awardedValue ? awardedValue : null),
+      l2BidderName: l2?.name ?? null,
+      l2Amount: l2?.amount ?? null,
+      rateStatus: (awardedValue ?? l1Amount) ? 'present' : 'not_published',
+      itemName: null,
+      unit: null,
+      unitRate: null,
+      bidderCount: bidders.length || null,
+      qualifiedCount: bidders.length ? bidders.filter((b) => b.technicallyQualified === true).length : null,
+      awardDate: toCpppDate(dto.awardDate ?? dto.contractDate),
+      workOrderRef: cleanText(dto.workOrderRef),
+      sourcePortal: cleanText(dto.sourcePortal),
+      bidders,
+      checksum: checksumOf(dto),
+    },
+  };
+}
+
+/**
  * Compose the three term columns GePNIC's public detail page can actually
  * answer, as short "Label: value" lines (the dossier renders them pre-wrapped).
  *
