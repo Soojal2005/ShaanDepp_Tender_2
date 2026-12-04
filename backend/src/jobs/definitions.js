@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { log } from '../log.js';
 import { runDueDigests } from '../services/alerts/digest.js';
 import { seedProfilesFromSearches } from '../services/alerts/searchSeed.js';
+import { refreshMarketOverview } from '../services/analytics.js';
 import { pollBounces } from '../services/mail/bounces.js';
 import { createGraphClient } from '../services/mail/graph.js';
 import { createSmtpClient } from '../services/mail/smtp.js';
@@ -341,6 +342,18 @@ export function createJobs(db, deps = {}) {
         const summary = await runDueDigests(db, { baseUrl, force });
         if (summary.failed) throw new Error(`${summary.failed} alert profile(s) failed: ${summary.errors.join('; ')}`);
         return { ...summary, activity: summary.emailsQueued };
+      },
+    },
+
+    'refresh-market-analytics': {
+      label: 'Refresh market analytics',
+      description: 'Recomputes the whole-market Reports & Analytics figures into the in-process cache so the page loads instantly (every 20 minutes).',
+      enabled: true,
+      cron: '*/20 * * * *',
+      quiet: true,
+      async run() {
+        const o = await refreshMarketOverview(db);
+        return { tenders: o.kpi.total, activity: o.kpi.total };
       },
     },
 

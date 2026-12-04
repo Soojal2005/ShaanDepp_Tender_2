@@ -1,89 +1,97 @@
 /**
  * Market analytics for the "Reports & Analytics" page: catalogue-wide figures
- * computed from the tenders table on request, plus a results (award) summary
- * from historical_awards. Nothing is hard-coded and nothing is estimated — a
- * tender with no published value is counted as "undisclosed", never as zero.
+ * computed from the tenders table, plus a results (award) summary from
+ * historical_awards. Nothing is hard-coded and nothing is estimated — a tender
+ * with no published value is counted as "undisclosed", never as zero.
  *
  * These are the whole-market aggregates (every tracked tender), distinct from
  * the Dashboard, whose figures are personalized to the subscriber's interest.
- * Each query is read-only and runs under the caller's (RLS) context.
+ *
+ * PERFORMANCE: the tenders heap is large and wide (tsvector + long text
+ * columns), so a full scan is expensive and the seven catalogue aggregates
+ * must each see every row. They are therefore folded into ONE statement that
+ * scans the heap a single time via a MATERIALIZED CTE and derives every
+ * aggregate from that small in-memory set (~6x fewer scans). The whole payload
+ * is then cached process-wide with stale-while-revalidate (see
+ * getMarketOverview), so a page load never waits on the scan except on a cold
+ * cache. The data is identical for every viewer, so the cache is global and the
+ * compute runs under system scope.
  */
 
-const OPEN = `(t.status = 'Open' AND (t.submission_deadline IS NULL OR t.submission_deadline > now()))`;
+const OPEN = (a) => `(${a}.status = 'Open' AND (${a}.submission_deadline IS NULL OR ${a}.submission_deadline > now()))`;
 const num = (v) => (v === null || v === undefined ? null : Number(v));
 const round = (v, d = 2) => (v === null || v === undefined ? null : Math.round(Number(v) * 10 ** d) / 10 ** d);
 
 /**
+ * Compute the full market-analytics payload. Read-only; runs under the caller's
+ * (RLS) context. Prefer getMarketOverview() in request paths — this is the
+ * uncached worker.
  * @param q an open DB handle (user or system scope)
- * @returns the full market-analytics payload the page renders
  */
 export async function marketOverview(q) {
-  // --- Headline KPIs over the whole catalogue --------------------------------
-  const kpi = await q.one(`
-    SELECT count(*)::int AS total,
-           count(*) FILTER (WHERE ${OPEN})::int AS open,
-           count(*) FILTER (WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours')::int AS closing_soon,
-           count(*) FILTER (WHERE t.publish_date >= now() - interval '30 days')::int AS new_30d,
-           coalesce(sum(t.estimated_value), 0) AS total_value,
-           coalesce(sum(t.estimated_value) FILTER (WHERE ${OPEN}), 0) AS open_value,
-           count(*) FILTER (WHERE t.estimated_value IS NOT NULL)::int AS with_value,
-           count(DISTINCT t.state) FILTER (WHERE t.state IS NOT NULL)::int AS states_covered,
-           count(DISTINCT t.department) FILTER (WHERE t.department IS NOT NULL)::int AS departments_covered,
-           count(DISTINCT t.provider_id)::int AS sources,
-           max(t.last_source_update) AS data_as_of
-      FROM tenders t`);
+  // --- One heap scan -> every catalogue aggregate ----------------------------
+  const b = OPEN('b');
+  const row = await q.one(`
+    WITH base AS MATERIALIZED (
+      SELECT state, department, category, provider_id, estimated_value, status,
+             submission_deadline, publish_date, last_source_update
+        FROM tenders
+    )
+    SELECT json_build_object(
+      'kpi', (SELECT row_to_json(k) FROM (
+         SELECT count(*)::int AS total,
+                count(*) FILTER (WHERE ${b})::int AS open,
+                count(*) FILTER (WHERE ${b} AND b.submission_deadline <= now() + interval '72 hours')::int AS closing_soon,
+                count(*) FILTER (WHERE b.publish_date >= now() - interval '30 days')::int AS new_30d,
+                coalesce(sum(b.estimated_value), 0) AS total_value,
+                coalesce(sum(b.estimated_value) FILTER (WHERE ${b}), 0) AS open_value,
+                count(*) FILTER (WHERE b.estimated_value IS NOT NULL)::int AS with_value,
+                count(DISTINCT b.state)::int AS states_covered,
+                count(DISTINCT b.department)::int AS departments_covered,
+                count(DISTINCT b.provider_id)::int AS sources,
+                max(b.last_source_update) AS data_as_of,
+                count(*) FILTER (WHERE b.estimated_value > 0 AND b.estimated_value < 1000000)::int AS under_10l,
+                count(*) FILTER (WHERE b.estimated_value >= 1000000 AND b.estimated_value < 10000000)::int AS l10_to_1cr,
+                count(*) FILTER (WHERE b.estimated_value >= 10000000 AND b.estimated_value < 100000000)::int AS cr1_to_10cr,
+                count(*) FILTER (WHERE b.estimated_value >= 100000000)::int AS over_10cr,
+                count(*) FILTER (WHERE b.estimated_value IS NULL)::int AS undisclosed
+           FROM base b) k),
+      'trend', (SELECT coalesce(json_agg(t ORDER BY t.month), '[]'::json) FROM (
+         SELECT to_char(date_trunc('month', b.publish_date AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM') AS month,
+                count(*)::int AS count, coalesce(sum(b.estimated_value), 0) AS value
+           FROM base b
+          WHERE b.publish_date IS NOT NULL AND b.publish_date >= now() - interval '18 months'
+          GROUP BY 1) t),
+      'topDepartments', (SELECT coalesce(json_agg(d ORDER BY d.count DESC, d.label), '[]'::json) FROM (
+         SELECT b.department AS label, count(*)::int AS count, coalesce(sum(b.estimated_value), 0) AS value,
+                count(*) FILTER (WHERE ${b})::int AS open
+           FROM base b WHERE b.department IS NOT NULL GROUP BY b.department ORDER BY count DESC, label LIMIT 12) d),
+      'topStates', (SELECT coalesce(json_agg(s ORDER BY s.count DESC, s.label), '[]'::json) FROM (
+         SELECT b.state AS label, count(*)::int AS count, coalesce(sum(b.estimated_value), 0) AS value
+           FROM base b WHERE b.state IS NOT NULL GROUP BY b.state ORDER BY count DESC, label LIMIT 15) s),
+      'categories', (SELECT coalesce(json_agg(c ORDER BY c.count DESC, c.label), '[]'::json) FROM (
+         SELECT b.category AS label, count(*)::int AS count, coalesce(sum(b.estimated_value), 0) AS value
+           FROM base b WHERE b.category IS NOT NULL GROUP BY b.category ORDER BY count DESC, label LIMIT 12) c),
+      'sources', (SELECT coalesce(json_agg(json_build_object(
+                    'id', s.id, 'label', coalesce(p.name, s.id), 'count', s.count, 'open', s.open
+                  ) ORDER BY s.count DESC), '[]'::json)
+         FROM (SELECT b.provider_id AS id, count(*)::int AS count, count(*) FILTER (WHERE ${b})::int AS open
+                 FROM base b GROUP BY b.provider_id ORDER BY count DESC LIMIT 12) s
+         LEFT JOIN providers p ON p.id = s.id)
+    ) AS payload`);
+  const m = row.payload;
+  const kpi = m.kpi;
 
-  // --- Tenders published per month (value where disclosed), last 18 months ---
-  const trend = await q.many(`
-    SELECT to_char(date_trunc('month', t.publish_date AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM') AS month,
-           count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
-      FROM tenders t
-     WHERE t.publish_date IS NOT NULL AND t.publish_date >= now() - interval '18 months'
-     GROUP BY 1 ORDER BY 1`);
-
-  // --- Leaderboards ----------------------------------------------------------
-  const topDepartments = await q.many(`
-    SELECT t.department AS label, count(*)::int AS count,
-           coalesce(sum(t.estimated_value), 0) AS value,
-           count(*) FILTER (WHERE ${OPEN})::int AS open
-      FROM tenders t WHERE t.department IS NOT NULL
-     GROUP BY t.department ORDER BY count DESC, label LIMIT 12`);
-
-  const topStates = await q.many(`
-    SELECT t.state AS label, count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
-      FROM tenders t WHERE t.state IS NOT NULL
-     GROUP BY t.state ORDER BY count DESC, label LIMIT 15`);
-
-  const categories = await q.many(`
-    SELECT t.category AS label, count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
-      FROM tenders t WHERE t.category IS NOT NULL
-     GROUP BY t.category ORDER BY count DESC, label LIMIT 12`);
-
-  const sources = await q.many(`
-    SELECT coalesce(p.name, t.provider_id) AS label, t.provider_id AS id, count(*)::int AS count,
-           count(*) FILTER (WHERE ${OPEN})::int AS open
-      FROM tenders t LEFT JOIN providers p ON p.id = t.provider_id
-     GROUP BY coalesce(p.name, t.provider_id), t.provider_id ORDER BY count DESC LIMIT 12`);
-
-  // --- Tender-size distribution (INR bands) ----------------------------------
-  const bands = await q.one(`
-    SELECT count(*) FILTER (WHERE t.estimated_value > 0 AND t.estimated_value < 1000000)::int AS under_10l,
-           count(*) FILTER (WHERE t.estimated_value >= 1000000 AND t.estimated_value < 10000000)::int AS l10_to_1cr,
-           count(*) FILTER (WHERE t.estimated_value >= 10000000 AND t.estimated_value < 100000000)::int AS cr1_to_10cr,
-           count(*) FILTER (WHERE t.estimated_value >= 100000000)::int AS over_10cr,
-           count(*) FILTER (WHERE t.estimated_value IS NULL)::int AS undisclosed
-      FROM tenders t`);
-
-  // --- Biggest live opportunities (open, closing within 60 days) -------------
+  // --- Biggest live opportunities (fast: indexed, LIMIT 8) -------------------
   const closingHighValue = await q.many(`
     SELECT t.id, t.title, t.department, t.state, t.estimated_value, t.submission_deadline,
            t.provider_id, t.tender_no, t.source_id
       FROM tenders t
-     WHERE ${OPEN} AND t.estimated_value IS NOT NULL AND t.submission_deadline IS NOT NULL
+     WHERE ${OPEN('t')} AND t.estimated_value IS NOT NULL AND t.submission_deadline IS NOT NULL
        AND t.submission_deadline <= now() + interval '60 days'
      ORDER BY t.estimated_value DESC, t.submission_deadline LIMIT 8`);
 
-  // --- Results (awards) summary ---------------------------------------------
+  // --- Results (awards) summary (fast: small tables) -------------------------
   const SPREAD = `CASE WHEN a.l1_amount IS NOT NULL AND a.estimated_value IS NOT NULL
                        THEN (a.l1_amount - a.estimated_value) / a.estimated_value * 100 END`;
   const awards = await q.one(`
@@ -120,17 +128,17 @@ export async function marketOverview(q) {
       sources: kpi.sources,
       dataAsOf: kpi.data_as_of,
     },
-    trend: trend.map((r) => ({ month: r.month, count: r.count, value: num(r.value) })),
-    topDepartments: topDepartments.map((r) => ({ label: r.label, count: r.count, value: num(r.value), open: r.open })),
-    topStates: topStates.map((r) => ({ label: r.label, count: r.count, value: num(r.value) })),
-    categories: categories.map((r) => ({ label: r.label, count: r.count, value: num(r.value) })),
-    sources: sources.map((r) => ({ id: r.id, label: r.label, count: r.count, open: r.open })),
+    trend: m.trend.map((r) => ({ month: r.month, count: r.count, value: num(r.value) })),
+    topDepartments: m.topDepartments.map((r) => ({ label: r.label, count: r.count, value: num(r.value), open: r.open })),
+    topStates: m.topStates.map((r) => ({ label: r.label, count: r.count, value: num(r.value) })),
+    categories: m.categories.map((r) => ({ label: r.label, count: r.count, value: num(r.value) })),
+    sources: m.sources.map((r) => ({ id: r.id, label: r.label, count: r.count, open: r.open })),
     valueBands: {
-      under10L: bands.under_10l,
-      l10to1cr: bands.l10_to_1cr,
-      cr1to10cr: bands.cr1_to_10cr,
-      over10cr: bands.over_10cr,
-      undisclosed: bands.undisclosed,
+      under10L: kpi.under_10l,
+      l10to1cr: kpi.l10_to_1cr,
+      cr1to10cr: kpi.cr1_to_10cr,
+      over10cr: kpi.over_10cr,
+      undisclosed: kpi.undisclosed,
     },
     closingHighValue: closingHighValue.map((r) => ({
       id: r.id, title: r.title, department: r.department, state: r.state,
@@ -146,4 +154,42 @@ export async function marketOverview(q) {
       topWinners: topWinners.map((r) => ({ name: r.name, wins: r.wins, wonValue: num(r.won_value) })),
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide cache with stale-while-revalidate.
+//
+// The payload is identical for every viewer and the compute is a multi-second
+// heap scan, so we keep one copy per process: a request returns it instantly
+// while it is fresh, returns the stale copy and refreshes in the background
+// once it ages past TTL, and only blocks when there is no copy at all (the
+// first request after a cold start — the scheduled refresh job and the
+// boot-time warm-up normally fill it before any user arrives).
+// ---------------------------------------------------------------------------
+const TTL_MS = 15 * 60 * 1000;
+let cache = { data: null, at: 0, inflight: null };
+
+/** Recompute under system scope and replace the cached copy. */
+export async function refreshMarketOverview(db) {
+  const data = await db.withContext({ scope: 'system' }, (q) => marketOverview(q));
+  cache = { ...cache, data, at: Date.now() };
+  return data;
+}
+
+/** Cached market overview for request paths. Returns {...payload, cachedAt}. */
+export async function getMarketOverview(db, { maxAgeMs = TTL_MS } = {}) {
+  const fresh = cache.data && Date.now() - cache.at < maxAgeMs;
+  if (!fresh && !cache.inflight) {
+    cache.inflight = refreshMarketOverview(db)
+      .catch((err) => { if (!cache.data) throw err; })
+      .finally(() => { cache.inflight = null; });
+  }
+  if (cache.data) return { ...cache.data, cachedAt: new Date(cache.at).toISOString() };
+  await cache.inflight;
+  return { ...cache.data, cachedAt: new Date(cache.at).toISOString() };
+}
+
+/** Test seam: drop the cached copy. */
+export function _resetMarketOverviewCache() {
+  cache = { data: null, at: 0, inflight: null };
 }

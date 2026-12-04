@@ -9,6 +9,7 @@ import { migrate } from './db/migrate.js';
 import { DEMO_PASSWORD, seedBaseline, seedDemo } from './db/seed.js';
 import { createJobs } from './jobs/definitions.js';
 import { startScheduler } from './jobs/scheduler.js';
+import { getMarketOverview } from './services/analytics.js';
 import { shutdownGepnic } from './services/gepnic/index.js';
 import { log } from './log.js';
 
@@ -36,6 +37,12 @@ const server = app.listen(config.port, () => {
     tenderbookSync: config.tenderbook.enabled,
     jobs: scheduler ? scheduler.count : 'off',
   });
+  // Warm the market-analytics cache in the background so the first visit to the
+  // Reports & Analytics page does not wait on the catalogue scan.
+  getMarketOverview(db).then(
+    () => log.info('market analytics cache warmed'),
+    (err) => log.warn('market analytics warm-up failed (will retry lazily)', { error: err.message })
+  );
 });
 
 async function shutdown(signal) {

@@ -3,7 +3,7 @@ import { requireAuth, requirePermission, withSystemDb, withUserDb } from '../aut
 import { config } from '../config.js';
 import { asyncHandler, badRequest, notFound } from '../errors.js';
 import { actorOf } from '../services/audit.js';
-import { marketOverview } from '../services/analytics.js';
+import { getMarketOverview } from '../services/analytics.js';
 import { generateForOrganizations, releaseBundle, releaseToPlan } from '../services/bundle/index.js';
 import { isMonday, previousWeekStart } from '../services/bundle/period.js';
 import { bundlePdf } from '../services/bundle/pdf.js';
@@ -22,9 +22,11 @@ export function reportRoutes() {
   const r = Router();
   r.use(requireAuth);
 
-  // Whole-market analytics for the Reports & Analytics dashboard.
+  // Whole-market analytics for the Reports & Analytics dashboard. The payload is
+  // the same for everyone and expensive to compute, so it is served from a
+  // process-wide cache (computed under system scope), not per request.
   r.get('/analytics', asyncHandler(async (req, res) => {
-    res.json(await withUserDb(req, (q) => marketOverview(q)));
+    res.json(await getMarketOverview(req.app.locals.db));
   }));
 
   r.get('/bundles', asyncHandler(async (req, res) => {

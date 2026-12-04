@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { marketOverview } from '../src/services/analytics.js';
+import { getMarketOverview, marketOverview, refreshMarketOverview, _resetMarketOverviewCache } from '../src/services/analytics.js';
 import { SYSTEM, makeContext, seedResults, seedTenders, resultDto, tenderDto } from './helpers.js';
 
 describe('market analytics overview', () => {
@@ -57,5 +57,29 @@ describe('market analytics overview', () => {
     assert.equal(o.results.total, 2);
     assert.ok(o.results.totalAwarded > 0);
     assert.ok(o.results.topWinners.length >= 1);
+  });
+});
+
+describe('market analytics cache', () => {
+  let ctx;
+  before(async () => {
+    ctx = await makeContext();
+    _resetMarketOverviewCache();
+    await seedTenders(ctx.db, [tenderDto({ dueInDays: 10 }), tenderDto({ dueInDays: 20 })]);
+  });
+  after(async () => { await ctx.close(); _resetMarketOverviewCache(); });
+
+  it('computes once, serves the cached payload to later requests, and refreshes on demand', async () => {
+    const first = await getMarketOverview(ctx.db);
+    assert.equal(first.kpi.total, 2);
+    assert.ok(first.cachedAt, 'payload carries the cache timestamp');
+
+    const second = await getMarketOverview(ctx.db);
+    assert.equal(second.cachedAt, first.cachedAt, 'a fresh cache is reused without recomputing');
+
+    await new Promise((r) => setTimeout(r, 5));
+    await refreshMarketOverview(ctx.db);
+    const third = await getMarketOverview(ctx.db);
+    assert.ok(new Date(third.cachedAt) > new Date(first.cachedAt), 'a forced refresh replaces the cached copy');
   });
 });
