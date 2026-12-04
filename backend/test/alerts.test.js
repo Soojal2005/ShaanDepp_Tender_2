@@ -298,7 +298,7 @@ describe('building a digest', () => {
 
     it('falls back to the creator, then account admins, when no recipients are set', async () => {
       const org = await createOrg(ctx.db, { name: 'Fallback Co' });
-      const admin = await createUser(ctx.db, { orgId: org, email: 'admin@fallback.test', role: 'tenant_admin' });
+      const admin = await createUser(ctx.db, { orgId: org, email: 'admin@fallback.test', role: 'subscriber' });
       await seedTenders(ctx.db, [tenderDto({ tender_summary: 'Quokka enclosure', authority: 'Municipal Corporation' })]);
       const profile = await run(async (q) => {
         const id = (await q.one(`INSERT INTO alert_profiles (organization_id, user_id, name, keywords) VALUES ($1, $2, 'Fallback', ARRAY['quokka']) RETURNING id`, [org, admin])).id;

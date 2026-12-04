@@ -157,15 +157,17 @@ export async function updateMember(q, actor, orgId, userId, patch) {
   }
   if (!user.is_active && next.is_active) assertSeatAvailable(org);
 
-  const losesAdmin =
-    user.role === 'tenant_admin' && user.is_active && (!next.is_active || next.role !== 'tenant_admin');
-  if (losesAdmin && !org.is_staff_org) {
+  // A client organization must keep at least one active login that can manage
+  // the account (members:manage - held by every subscriber), so it can never
+  // lock itself out by deactivating its last seat.
+  const losesLastLogin = user.is_active && !next.is_active;
+  if (losesLastLogin && !org.is_staff_org) {
     const others = await q.one(
       `SELECT count(*)::int AS n FROM users
-        WHERE organization_id = $1 AND role = 'tenant_admin' AND is_active AND id <> $2`,
+        WHERE organization_id = $1 AND role = 'subscriber' AND is_active AND id <> $2`,
       [orgId, userId]
     );
-    if (others.n === 0) throw conflict('An organization needs at least one active administrator');
+    if (others.n === 0) throw conflict('An organization needs at least one active login');
   }
 
   const updated = await q.one(
@@ -200,10 +202,10 @@ export async function createOrganization(q, actor, input) {
 
   let admin = null;
   if (input.admin) {
-    // The first account is the organization admin by default; an access-request
-    // approval may instead register the person as a subscriber (or other role).
+    // The first client login is a subscriber; a staff-org account would be a
+    // platform_admin. Callers may override via adminRole.
     admin = await inviteMember(q, actor, org.id, {
-      ...input.admin, role: input.adminRole ?? 'tenant_admin', language: input.language,
+      ...input.admin, role: input.adminRole ?? 'subscriber', language: input.language,
       industry: input.industry ?? null, keywords: input.keywords ?? null,
     });
   }

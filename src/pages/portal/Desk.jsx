@@ -199,5 +199,5 @@ function NewModal({ orgs, orgId, setOrgId, title, setTitle, note, setNote, error
 
 export default function Desk() {
   const { user } = useAuth();
-  return ['analyst', 'case_manager', 'platform_admin'].includes(user.role) ? <StaffDesk /> : <ClientDesk />;
+  return user.role === 'platform_admin' ? <StaffDesk /> : <ClientDesk />;
 }

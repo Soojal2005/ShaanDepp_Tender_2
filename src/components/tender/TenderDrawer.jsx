@@ -36,7 +36,7 @@ export default function TenderDrawer({ tenderId, onClose, onWatchChange }) {
   const [notes, setNotes] = useState('');
   const [askDesk, setAskDesk] = useState(false);
   const { user } = useAuth();
-  const isClient = user.role === 'subscriber' || user.role === 'tenant_admin';
+  const isClient = user.role === 'subscriber';
   const detail = useAsync(async () => {
     const { tender } = await api.get(`/tenders/${tenderId}`);
     setNotes(tender.watchNotes ?? '');

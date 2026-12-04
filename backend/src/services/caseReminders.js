@@ -59,7 +59,7 @@ export async function queueCaseReminders(db, { now = new Date(), baseUrl }) {
       reminders++;
       let to;
       if (c.assigned_to) to = await q.many('SELECT id, name, email FROM users WHERE id = $1 AND is_active', [c.assigned_to]);
-      if (!to?.length) to = managers ??= await q.many(`SELECT id, name, email FROM users WHERE role IN ('case_manager', 'platform_admin') AND is_active`);
+      if (!to?.length) to = managers ??= await q.many(`SELECT id, name, email FROM users WHERE role = 'platform_admin' AND is_active`);
       const { subject, lead } = COPY[c.kind](c);
       for (const person of to) {
         await enqueueEmail(q, {

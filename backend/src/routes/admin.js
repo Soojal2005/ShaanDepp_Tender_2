@@ -91,8 +91,8 @@ export function adminRoutes() {
           planCode: z.string().trim().min(1).max(50),
           language: z.enum(['EN', 'HI']).default('EN'),
           admin: adminUser,
-          // The first account's role (default: organization admin). Lets staff register the first user as a subscriber.
-          adminRole: z.enum(CLIENT_ROLES).default('tenant_admin'),
+          // The first account's role. Client logins are all subscribers.
+          adminRole: z.enum(CLIENT_ROLES).default('subscriber'),
           // Set when the organization is created from an access request, so the request is closed out with it.
           fromEnquiryId: id.optional(),
         }),
@@ -183,7 +183,7 @@ export function adminRoutes() {
     asyncHandler(async (req, res) => {
       const orgId = parse(z.object({ orgId: id }), req.params).orgId;
       const input = parse(
-        adminUser.extend({ role: z.enum(['subscriber', 'tenant_admin', ...STAFF_ROLES]) }),
+        adminUser.extend({ role: z.enum(['subscriber', ...STAFF_ROLES]) }),
         req.body
       );
       const member = await withSystemDb(req, (q) => inviteMember(q, actorOf(req), orgId, input));
@@ -200,7 +200,7 @@ export function adminRoutes() {
         z.object({
           name: z.string().trim().min(1).max(150).optional(),
           phone: z.string().trim().max(50).nullable().optional(),
-          role: z.enum(['subscriber', 'tenant_admin', ...STAFF_ROLES]).optional(),
+          role: z.enum(['subscriber', ...STAFF_ROLES]).optional(),
           isActive: z.boolean().optional(),
         }),
         req.body

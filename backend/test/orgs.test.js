@@ -9,9 +9,9 @@ describe('organizations, members and seat limits', () => {
     ctx = await makeContext();
     orgA = await createOrg(ctx.db, { name: 'Org A', planCode: 'standard' });
     orgB = await createOrg(ctx.db, { name: 'Org B', planCode: 'basic' });
-    await createUser(ctx.db, { orgId: orgA, email: 'admin@a.test', role: 'tenant_admin', name: 'A Admin' });
+    await createUser(ctx.db, { orgId: orgA, email: 'admin@a.test', role: 'subscriber', name: 'A Admin' });
     await createUser(ctx.db, { orgId: orgA, email: 'sub@a.test', role: 'subscriber' });
-    await createUser(ctx.db, { orgId: orgB, email: 'admin@b.test', role: 'tenant_admin', name: 'B Admin' });
+    await createUser(ctx.db, { orgId: orgB, email: 'admin@b.test', role: 'subscriber', name: 'B Admin' });
     admin = await signIn(ctx.app, 'admin@a.test');
     sub = await signIn(ctx.app, 'sub@a.test');
     other = await signIn(ctx.app, 'admin@b.test');
@@ -21,9 +21,12 @@ describe('organizations, members and seat limits', () => {
 
   const invite = (client, n) => client.post('/org/members').send({ name: `Person ${n}`, email: `p${n}@a.test` });
 
-  it('lets only an organization administrator invite members', async () => {
-    assert.equal((await invite(sub, 0)).status, 403);
+  it('lets any subscriber invite colleagues and see the roster', async () => {
     assert.equal((await sub.get('/org/members')).status, 200, 'any member can see colleagues');
+    const added = await invite(sub, 0);
+    assert.equal(added.status, 201, 'any subscriber may invite a colleague');
+    // Deactivate the newly added login so later seat-count assertions stay stable.
+    await admin.patch(`/org/members/${added.body.member.id}`).send({ isActive: false });
   });
 
   it('emails the invitee a link to set their password and lets them sign in', async () => {
@@ -56,7 +59,7 @@ describe('organizations, members and seat limits', () => {
 
   it('never lets simultaneous invitations exceed the seat limit', async () => {
     const org = await createOrg(ctx.db, { name: 'Race Org', planCode: 'standard' });
-    await createUser(ctx.db, { orgId: org, email: 'lead@race.test', role: 'tenant_admin' });
+    await createUser(ctx.db, { orgId: org, email: 'lead@race.test', role: 'subscriber' });
     const lead = await signIn(ctx.app, 'lead@race.test');
     const results = await Promise.all(
       Array.from({ length: 6 }, (_, i) => lead.post('/org/members').send({ name: `R${i}`, email: `r${i}@race.test` }))
@@ -85,18 +88,17 @@ describe('organizations, members and seat limits', () => {
     assert.equal(still.is_active, true);
   });
 
-  it('protects an organization from losing its last administrator or locking itself out', async () => {
+  it('does not let a member deactivate or change their own account', async () => {
     const me = (await admin.get('/org/members')).body.members.find((m) => m.email === 'admin@a.test');
     assert.equal((await admin.patch(`/org/members/${me.id}`).send({ isActive: false })).status, 409);
-    assert.equal((await admin.patch(`/org/members/${me.id}`).send({ role: 'subscriber' })).status, 409);
   });
 
-  it('refuses to demote the last administrator even when another user tries', async () => {
+  it('refuses to deactivate an organization\'s last active login, even from the admin console', async () => {
     const org = await createOrg(ctx.db, { name: 'Solo Org' });
-    const adminId = await createUser(ctx.db, { orgId: org, email: 'solo@solo.test', role: 'tenant_admin' });
-    const res = await platform.patch(`/admin/organizations/${org}/members/${adminId}`).send({ role: 'subscriber' });
+    const soloId = await createUser(ctx.db, { orgId: org, email: 'solo@solo.test', role: 'subscriber' });
+    const res = await platform.patch(`/admin/organizations/${org}/members/${soloId}`).send({ isActive: false });
     assert.equal(res.status, 409);
-    assert.match(res.body.error.message, /at least one active administrator/);
+    assert.match(res.body.error.message, /at least one active login/);
   });
 
   it('ends a member\'s sessions when they are deactivated', async () => {
@@ -122,7 +124,7 @@ describe('organizations, members and seat limits', () => {
     assert.equal(res.status, 201);
     assert.equal(res.body.organization.plan.code, 'premium');
     assert.equal(res.body.organization.alertCap, 150);
-    assert.equal(res.body.admin.role, 'tenant_admin');
+    assert.equal(res.body.admin.role, 'subscriber');
     assert.ok(await latestEmailToken(ctx.db, 'gupta@gupta.test'));
   });
 
@@ -139,11 +141,11 @@ describe('organizations, members and seat limits', () => {
   });
 
   it('keeps staff roles inside the staff organization and client roles out of it', async () => {
-    const asClient = await platform.post(`/admin/organizations/${orgA}/members`).send({ name: 'Wrong', email: 'w1@a.test', role: 'analyst' });
+    const asClient = await platform.post(`/admin/organizations/${orgA}/members`).send({ name: 'Wrong', email: 'w1@a.test', role: 'platform_admin' });
     assert.equal(asClient.status, 400);
     const asStaff = await platform.post(`/admin/organizations/${ctx.staffOrgId}/members`).send({ name: 'Wrong', email: 'w2@s.test', role: 'subscriber' });
     assert.equal(asStaff.status, 400);
-    const ok = await platform.post(`/admin/organizations/${ctx.staffOrgId}/members`).send({ name: 'An Analyst', email: 'analyst@s.test', role: 'analyst' });
+    const ok = await platform.post(`/admin/organizations/${ctx.staffOrgId}/members`).send({ name: 'A Platform Admin', email: 'pa@s.test', role: 'platform_admin' });
     assert.equal(ok.status, 201);
   });
 

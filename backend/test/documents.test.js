@@ -17,9 +17,9 @@ describe('document building', () => {
   before(async () => {
     ctx = await makeContext();
     orgId = await createOrg(ctx.db, { name: 'Deepak Traders' });
-    clientId = await createUser(ctx.db, { orgId, email: 'client@deepak.test', role: 'tenant_admin' });
+    clientId = await createUser(ctx.db, { orgId, email: 'client@deepak.test', role: 'subscriber' });
     await createUser(ctx.db, { orgId, email: 'colleague@deepak.test' });
-    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'analyst@test.local', role: 'analyst' });
+    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'analyst@test.local', role: 'platform_admin' });
     client = await signIn(ctx.app, 'client@deepak.test');
     colleague = await signIn(ctx.app, 'colleague@deepak.test');
     admin = await signIn(ctx.app, 'admin@test.local');
@@ -197,7 +197,7 @@ describe('document building', () => {
 
     it('turns them into real requests when the account is approved', async () => {
       const approved = await admin.post(`/admin/enquiries/${enquiryId}/approve`).send({
-        role: 'tenant_admin', target: 'new_org', planCode: 'standard',
+        role: 'subscriber', target: 'new_org', planCode: 'standard',
       });
       assert.equal(approved.status, 201, JSON.stringify(approved.body));
       // MSME help plus the two chosen documents — three requests, not two.

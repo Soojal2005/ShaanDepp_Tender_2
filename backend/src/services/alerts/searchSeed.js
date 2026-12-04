@@ -48,7 +48,7 @@ export async function seedProfilesFromSearches(db, { minSearches = 5, lookbackDa
        JOIN organizations o ON o.id = u.organization_id AND o.status = 'Active'
       WHERE l.user_id IS NOT NULL AND coalesce(l.query_text, '') <> ''
         AND l.created_at >= now() - ($1 || ' days')::interval
-        AND u.role IN ('subscriber', 'tenant_admin')
+        AND u.role = 'subscriber'
         AND NOT EXISTS (SELECT 1 FROM alert_profiles p WHERE p.user_id = l.user_id AND p.name = $2)
       GROUP BY l.user_id, u.organization_id, u.email
      HAVING count(*) >= $3

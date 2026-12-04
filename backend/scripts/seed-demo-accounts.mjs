@@ -24,9 +24,7 @@ if (!apply || !projectRef || !/^[a-z0-9]{20}$/.test(projectRef) ||
 
 const people = [
   { name: 'Demo Platform Admin', email: 'admin@demo.test', role: 'platform_admin', org: 'staff' },
-  { name: 'Vikram Joshi', email: 'analyst@demo.test', role: 'analyst', org: 'staff' },
-  { name: 'Meera Case Manager', email: 'manager@demo.test', role: 'case_manager', org: 'staff' },
-  { name: 'Ravi Kumar', email: 'owner@demo.test', role: 'tenant_admin', org: 'demo' },
+  { name: 'Ravi Kumar', email: 'owner@demo.test', role: 'subscriber', org: 'demo' },
   { name: 'Sanjay Verma', email: 'subscriber@demo.test', role: 'subscriber', org: 'demo' },
 ];
 

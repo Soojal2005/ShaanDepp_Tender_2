@@ -8,6 +8,7 @@ import { audit, actorOf } from '../services/audit.js';
 import { consumeResetToken } from '../services/accountTokens.js';
 import { issueOtp, verifyOtp, queueOtpEmail } from '../services/emailOtp.js';
 import { getOrganization, orgView } from '../services/orgs.js';
+import { isStaffRole } from '../auth/permissions.js';
 import { email, parse, password, z } from '../validate.js';
 
 const MAX_FAILED_LOGINS = 5;
@@ -70,7 +71,7 @@ export function authRoutes({ limiters }) {
         });
         const user = {
           id: row.id, orgId: row.organization_id, name: row.name, email: row.email, phone: row.phone,
-          role: row.role, language: row.language, isStaff: ['analyst', 'case_manager', 'platform_admin'].includes(row.role),
+          role: row.role, language: row.language, isStaff: isStaffRole(row.role),
           orgName: row.org_name, planCode: row.plan_code, planName: row.plan_name,
         };
         await audit(q, { user, ip: clientIp(req) }, 'auth.login', 'user', row.id);

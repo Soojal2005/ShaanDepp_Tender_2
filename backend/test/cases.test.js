@@ -15,11 +15,11 @@ describe('submission desk', () => {
     ctx = await makeContext();
     orgA = await createOrg(ctx.db, { name: 'Roads Co' });
     orgB = await createOrg(ctx.db, { name: 'Other Co' });
-    await createUser(ctx.db, { orgId: orgA, email: 'owner@a.test', role: 'tenant_admin', name: 'Owner A' });
+    await createUser(ctx.db, { orgId: orgA, email: 'owner@a.test', role: 'subscriber', name: 'Owner A' });
     await createUser(ctx.db, { orgId: orgA, email: 'member@a.test', role: 'subscriber', name: 'Member A' });
-    await createUser(ctx.db, { orgId: orgB, email: 'owner@b.test', role: 'tenant_admin' });
-    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'manager@s.test', role: 'case_manager', name: 'Meera Manager' });
-    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'analyst@s.test', role: 'analyst', name: 'Anil Analyst' });
+    await createUser(ctx.db, { orgId: orgB, email: 'owner@b.test', role: 'subscriber' });
+    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'manager@s.test', role: 'platform_admin', name: 'Meera Manager' });
+    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'analyst@s.test', role: 'platform_admin', name: 'Anil Analyst' });
     [owner, member, outsider, manager, analyst, admin] = await Promise.all(
       ['owner@a.test', 'member@a.test', 'owner@b.test', 'manager@s.test', 'analyst@s.test', 'admin@test.local'].map((e) => signIn(ctx.app, e)));
     tenderIds = await seedTenders(ctx.db, [
@@ -155,8 +155,8 @@ describe('submission desk', () => {
     before(async () => { caseId = (await raise(owner, { tenderId: tenderIds[2] })).body.id; });
     const detail = async (client = manager) => (await client.get(`/cases/${caseId}`)).body.case;
 
-    it('only a case manager or admin may assign; the assignee must be a team member', async () => {
-      assert.equal((await analyst.post(`/cases/${caseId}/assign`).send({ userId: 1 })).status, 403);
+    it('a client cannot assign; staff may, and the assignee must be a team member', async () => {
+      assert.equal((await owner.post(`/cases/${caseId}/assign`).send({ userId: 1 })).status, 403);
       const team = (await manager.get('/cases/team')).body.team;
       const anil = team.find((p) => p.name === 'Anil Analyst');
       assert.equal((await manager.post(`/cases/${caseId}/assign`).send({ userId: anil.id })).status, 200);
@@ -255,8 +255,8 @@ describe('submission desk', () => {
       assert.equal(c.followups[0].status, 'done');
     });
 
-    it('an analyst cannot reopen a closed case; a case manager can, and a new request for the tender is then refused', async () => {
-      assert.equal((await analyst.post(`/cases/${caseId}/stage`).send({ stage: 'follow_up' })).status, 403);
+    it('a client cannot reopen a closed case; staff can, and a new request for the tender is then refused', async () => {
+      assert.equal((await owner.post(`/cases/${caseId}/stage`).send({ stage: 'follow_up' })).status, 403);
       assert.equal((await manager.post(`/cases/${caseId}/stage`).send({ stage: 'follow_up' })).status, 200);
       assert.equal((await raise(owner, { tenderId: tenderIds[2] })).status, 409);
     });

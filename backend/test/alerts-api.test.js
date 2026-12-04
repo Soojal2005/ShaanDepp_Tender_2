@@ -13,8 +13,8 @@ describe('alert profile API', () => {
     ctx = await makeContext();
     orgA = await createOrg(ctx.db, { name: 'Org A', planCode: 'basic' }); // basic: 2 profiles
     orgB = await createOrg(ctx.db, { name: 'Org B', planCode: 'premium' });
-    await createUser(ctx.db, { orgId: orgA, email: 'a@a.test', role: 'tenant_admin' });
-    await createUser(ctx.db, { orgId: orgB, email: 'b@b.test', role: 'tenant_admin' });
+    await createUser(ctx.db, { orgId: orgA, email: 'a@a.test', role: 'subscriber' });
+    await createUser(ctx.db, { orgId: orgB, email: 'b@b.test', role: 'subscriber' });
     a = await signIn(ctx.app, 'a@a.test');
     b = await signIn(ctx.app, 'b@b.test');
     admin = await signIn(ctx.app, 'admin@test.local');
@@ -67,7 +67,7 @@ describe('alert profile API', () => {
     const results = await Promise.all(Array.from({ length: 6 }, (_, i) => b.post('/alert-profiles').send({ name: `P${i}` })));
     assert.equal(results.filter((r) => r.status === 201).length, 6, 'premium allows 10');
     const raceOrg = await createOrg(ctx.db, { name: 'Race', planCode: 'basic' });
-    await createUser(ctx.db, { orgId: raceOrg, email: 'r@r.test', role: 'tenant_admin' });
+    await createUser(ctx.db, { orgId: raceOrg, email: 'r@r.test', role: 'subscriber' });
     const r = await signIn(ctx.app, 'r@r.test');
     const raced = await Promise.all(Array.from({ length: 5 }, (_, i) => r.post('/alert-profiles').send({ name: `R${i}` })));
     assert.deepEqual(raced.map((x) => x.status).sort(), [201, 201, 409, 409, 409]);
@@ -179,7 +179,7 @@ describe('rate limiting test sends', () => {
   it('allows ten test emails an hour per person', async () => {
     const ctx = await makeContext({ rateLimits: true });
     const org = await createOrg(ctx.db, { name: 'Org', planCode: 'standard' });
-    await createUser(ctx.db, { orgId: org, email: 'u@o.test', role: 'tenant_admin' });
+    await createUser(ctx.db, { orgId: org, email: 'u@o.test', role: 'subscriber' });
     const u = await signIn(ctx.app, 'u@o.test');
     const id = (await u.post('/alert-profiles').send({ name: 'x' })).body.profile.id;
     const codes = [];

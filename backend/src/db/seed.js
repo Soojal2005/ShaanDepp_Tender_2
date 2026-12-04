@@ -121,7 +121,7 @@ async function seedDemoCases(q, orgId) {
     return { user: u, ip: null, canReopen: true };
   };
   const client = await person('owner@demo.test');
-  const manager = await person('manager@demo.test');
+  const manager = await person('admin@demo.test');
   const tenders = await q.many(`SELECT id FROM tenders WHERE status = 'Open' AND submission_deadline > now() + interval '4 days' ORDER BY submission_deadline LIMIT 3`);
   const base = config.publicBaseUrl;
   const opts = { orgId, baseUrl: base };
@@ -147,7 +147,8 @@ async function seedDemoCases(q, orgId) {
 }
 
 /**
- * Development-only sample accounts so every role can be tried locally. All use
+ * Development-only sample accounts so both roles can be tried locally: one
+ * platform admin plus a client organization with two subscribers. All use
  * DEMO_PASSWORD. Refuses to run in production.
  */
 export async function seedDemo(db) {
@@ -163,9 +164,7 @@ export async function seedDemo(db) {
     );
     const people = [
       [staffOrg, 'Demo Platform Admin', 'admin@demo.test', 'platform_admin'],
-      [staffOrg, 'Vikram Joshi', 'analyst@demo.test', 'analyst'],
-      [staffOrg, 'Meera Case Manager', 'manager@demo.test', 'case_manager'],
-      [demoOrg.id, 'Ravi Kumar', 'owner@demo.test', 'tenant_admin'],
+      [demoOrg.id, 'Ravi Kumar', 'owner@demo.test', 'subscriber'],
       [demoOrg.id, 'Sanjay Verma', 'subscriber@demo.test', 'subscriber'],
     ];
     for (const [orgId, name, email, role] of people) {

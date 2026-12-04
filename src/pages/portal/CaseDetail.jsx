@@ -11,7 +11,7 @@ export default function CaseDetail() {
   const { t } = useI18n();
   const { user } = useAuth();
   const { caseId } = useParams();
-  const staff = ['analyst', 'case_manager', 'platform_admin'].includes(user.role);
+  const staff = user.role === 'platform_admin';
   const data = useAsync(() => api.get(`/cases/${caseId}`), [caseId]);
   const c = data.data?.case;
   const crumbs = [{ label: t('nav.home'), to: '/app' }, { label: t('nav.desk'), to: '/app/desk' }, { label: c?.ref ?? '...' }];

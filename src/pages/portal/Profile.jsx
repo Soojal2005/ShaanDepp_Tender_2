@@ -146,17 +146,7 @@ function InviteModal({ onClose, onDone }) {
       <form id="invite-form" onSubmit={submit}>
         <Field label={t('common.name')}>{(p) => <input {...p} className="input" value={form.name} onChange={set('name')} required />}</Field>
         <Field label={t('common.email')}>{(p) => <input {...p} className="input" type="email" value={form.email} onChange={set('email')} required />}</Field>
-        <div className="form-grid">
-          <Field label={t('common.phone')} optional={t('common.optional')}>{(p) => <input {...p} className="input" value={form.phone} onChange={set('phone')} inputMode="tel" />}</Field>
-          <Field label={t('common.role')}>
-            {(p) => (
-              <select {...p} className="select" value={form.role} onChange={set('role')}>
-                <option value="subscriber">{t('roles.subscriber')}</option>
-                <option value="tenant_admin">{t('roles.tenant_admin')}</option>
-              </select>
-            )}
-          </Field>
-        </div>
+        <Field label={t('common.phone')} optional={t('common.optional')}>{(p) => <input {...p} className="input" value={form.phone} onChange={set('phone')} inputMode="tel" />}</Field>
       </form>
     </Modal>
   );
@@ -218,10 +208,6 @@ function Team() {
                     <td>
                       {m.id !== user.id && (
                         <div className="row-actions">
-                          <Button size="sm" variant="outline" disabled={busyId === m.id}
-                            onClick={() => update(m, { role: m.role === 'tenant_admin' ? 'subscriber' : 'tenant_admin' })}>
-                            {m.role === 'tenant_admin' ? t('profile.makeMember') : t('profile.makeAdmin')}
-                          </Button>
                           <Button size="sm" variant={m.isActive ? 'danger' : 'outline'} disabled={busyId === m.id}
                             onClick={() => update(m, { isActive: !m.isActive })}>
                             {m.isActive ? t('profile.deactivate') : t('profile.reactivate')}

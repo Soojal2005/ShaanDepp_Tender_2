@@ -8,8 +8,8 @@ import { formatDateTime } from '../../lib/format.js';
 import { useAction, useAsync } from '../../lib/hooks.js';
 import { statusTone } from './Organizations.jsx';
 
-const CLIENT_ROLES = [['subscriber', 'Subscriber'], ['tenant_admin', 'Account admin']];
-const STAFF_ROLES = [['analyst', 'Analyst'], ['case_manager', 'Case manager'], ['platform_admin', 'Platform admin']];
+const CLIENT_ROLES = [['subscriber', 'Subscriber']];
+const STAFF_ROLES = [['platform_admin', 'Platform admin']];
 const roleLabel = Object.fromEntries([...CLIENT_ROLES, ...STAFF_ROLES]);
 
 function OrgForm({ org, plans, onSaved }) {

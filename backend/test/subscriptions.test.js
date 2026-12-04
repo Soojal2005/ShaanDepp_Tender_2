@@ -44,13 +44,13 @@ describe('subscriptions', () => {
   before(async () => {
     ctx = await makeContext();
     orgId = await createOrg(ctx.db, { name: 'Vision Systems' });
-    buyerId = await createUser(ctx.db, { orgId, email: 'buyer@vision.test', role: 'tenant_admin' });
+    buyerId = await createUser(ctx.db, { orgId, email: 'buyer@vision.test', role: 'subscriber' });
     await createUser(ctx.db, { orgId, email: 'colleague@vision.test' });
     buyer = await signIn(ctx.app, 'buyer@vision.test');
     colleague = await signIn(ctx.app, 'colleague@vision.test');
     admin = await signIn(ctx.app, 'admin@test.local');
     const staffOrg = ctx.staffOrgId;
-    await createUser(ctx.db, { orgId: staffOrg, email: 'analyst@test.local', role: 'analyst' });
+    await createUser(ctx.db, { orgId: staffOrg, email: 'analyst@test.local', role: 'platform_admin' });
     analyst = await signIn(ctx.app, 'analyst@test.local');
   });
   after(async () => { await ctx.close(); });

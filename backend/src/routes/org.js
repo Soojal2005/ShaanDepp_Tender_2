@@ -35,7 +35,7 @@ export function orgRoutes() {
           name: z.string().trim().min(1).max(150),
           email,
           phone: z.string().trim().max(50).nullish(),
-          role: z.enum(['subscriber', 'tenant_admin']).default('subscriber'),
+          role: z.enum(['subscriber']).default('subscriber'),
         }),
         req.body
       );
@@ -53,7 +53,7 @@ export function orgRoutes() {
         z.object({
           name: z.string().trim().min(1).max(150).optional(),
           phone: z.string().trim().max(50).nullable().optional(),
-          role: z.enum(['subscriber', 'tenant_admin']).optional(),
+          role: z.enum(['subscriber']).optional(),
           isActive: z.boolean().optional(),
         }),
         req.body

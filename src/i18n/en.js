@@ -28,8 +28,7 @@ export default {
   },
 
   roles: {
-    subscriber: 'Subscriber', tenant_admin: 'Account Admin', analyst: 'Analyst',
-    case_manager: 'Case Manager', platform_admin: 'Platform Admin',
+    subscriber: 'Subscriber', platform_admin: 'Platform Admin',
   },
 
   auth: {
@@ -364,8 +363,34 @@ export default {
     keepsWinning: 'Keeps winning here', recentAwards: 'Recent awards', departmentsWon: 'Where this firm wins',
   },
 
+  analytics: {
+    dataAsOf: 'Market data as of {date}',
+    kpiTotal: 'Tenders tracked', kpiSourcesNote: 'across {n} sources',
+    kpiOpen: 'Open now', kpiClosingNote: '{n} closing in 72h',
+    kpiOpenValue: 'Open tender value', valueDisclosed: '{pct}% with a published value',
+    kpiNew: 'New in 30 days', kpiReach: '{states} states · {depts} buyers',
+    trendTitle: 'Tenders published each month', trendSub: 'Last 18 months. The line is the published value (crore), where disclosed.',
+    count: 'Tenders', value: 'Published value',
+    bandsTitle: 'Tender size', bandsSub: 'By estimated value. Tenders with no published value form their own band.',
+    band_under10L: 'Under ₹10 L', band_l10to1cr: '₹10 L – 1 Cr', band_cr1to10cr: '₹1 – 10 Cr', band_over10cr: 'Above ₹10 Cr', band_undisclosed: 'Value not published',
+    deptTitle: 'Top buyers / departments', deptSub: 'Departments floating the most tenders.',
+    colDept: 'Department', colCount: 'Tenders', colOpen: 'Open', colValue: 'Published value',
+    statesTitle: 'Geographic spread', statesSub: 'Tenders by state / UT.',
+    categoriesTitle: 'Active categories', categoriesSub: 'Sectors with the most tenders.',
+    sourcesTitle: 'Where we source from', sourcesSub: 'Portals and feeds we track.', colSource: 'Source',
+    oppsTitle: 'Biggest live opportunities', oppsSub: 'Open tenders closing within 60 days, by estimated value.',
+    colTender: 'Tender', colEstimate: 'Estimated value', colCloses: 'Closes', viewTender: 'Open in search',
+    resultsTitle: 'Tender results', resultsSub: 'Who won, and how winning bids compared with the estimate.', openResults: 'Open Tender Results',
+    resEmpty: 'No tender results recorded yet',
+    resEmptyHint: 'Award results are being added from the portals. Once available they appear here and under Tender Results — with winners, rates and savings.',
+    resTotal: 'Results recorded', resAwarded: 'Total awarded', resSavings: 'Median L1 vs estimate',
+    colFirm: 'Firm', colWins: 'Wins', colWon: 'Value won',
+    empty: 'No data for this view yet',
+  },
+
   reports: {
-    title: 'Reports & Analytics', subtitle: 'Your weekly tender intelligence, released by Shan-Deep on request.',
+    title: 'Reports & Analytics', subtitle: 'Market intelligence across every tracked tender, plus the weekly reports released to you.',
+    tabAnalytics: 'Market analytics', tabReports: 'My reports',
     lockerEmpty: 'No reports have been released to you yet', lockerEmptyHint: 'A report is prepared for you every Monday. Ask Shan-Deep to release it and it appears here, with charts, a PDF and an Excel sheet.',
     week: 'Week', released: 'Released {date}', open: 'Open report', pdf: 'Download PDF', xlsx: 'Download Excel', staffNote: 'Staff accounts review and release reports under Administration, Weekly reports.',
     back: 'All reports', scope: 'Scope', allCategories: 'All categories', allStates: 'All states', allDepartments: 'All departments', basis: 'taken from your {basis}',

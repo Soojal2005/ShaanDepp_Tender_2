@@ -12,12 +12,9 @@ const STATUSES = ['New', 'Contacted', 'Qualified', 'Closed'];
 const tone = { New: 'blue', Contacted: 'amber', Qualified: 'green', Converted: 'green', Closed: 'slate' };
 
 // What role the admin can grant when approving a request. Staff roles land in the Shan-Deep staff organization.
-const STAFF_ROLES = ['analyst', 'case_manager', 'platform_admin'];
+const STAFF_ROLES = ['platform_admin'];
 const ROLE_OPTIONS = [
   { value: 'subscriber', label: 'Subscriber (client user)' },
-  { value: 'tenant_admin', label: 'Organization admin (client)' },
-  { value: 'analyst', label: 'Analyst (Shan-Deep staff)' },
-  { value: 'case_manager', label: 'Case manager (Shan-Deep staff)' },
   { value: 'platform_admin', label: 'Platform admin (Shan-Deep staff)' },
 ];
 

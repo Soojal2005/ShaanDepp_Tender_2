@@ -183,7 +183,7 @@ Startup seeds the baseline lists and bootstrap admin using runtime credentials.
 
 ### Optional demo-role logins on a managed Supabase project
 
-The normal production seed intentionally does not create the five `@demo.test` logins.
+The normal production seed intentionally does not create the `@demo.test` logins.
 When a demo of every role is explicitly needed, run the scoped account seed from
 `backend/` with the project's runtime and owner URLs configured:
 

@@ -11,7 +11,7 @@ describe('authentication', () => {
     ctx = await makeContext();
     orgId = await createOrg(ctx.db, { name: 'Auth Org' });
     await createUser(ctx.db, { orgId, email: 'sub@auth.test', name: 'Sub Scriber' });
-    await createUser(ctx.db, { orgId, email: 'boss@auth.test', name: 'Boss', role: 'tenant_admin' });
+    await createUser(ctx.db, { orgId, email: 'boss@auth.test', name: 'Boss', role: 'subscriber' });
   });
   after(() => ctx.close());
 

@@ -24,7 +24,7 @@ describe('portal access requests', () => {
     ctx = await makeContext();
     const client = await createOrg(ctx.db, { name: 'Existing Client' });
     await createUser(ctx.db, { orgId: client, email: 'sub@client.test' });
-    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'cm@staff.test', role: 'case_manager' });
+    await createUser(ctx.db, { orgId: ctx.staffOrgId, email: 'cm@staff.test', role: 'platform_admin' });
     platform = await signIn(ctx.app, 'admin@test.local');
     manager = await signIn(ctx.app, 'cm@staff.test');
     subscriber = await signIn(ctx.app, 'sub@client.test');
@@ -103,9 +103,9 @@ describe('portal access requests', () => {
     assert.ok(row.followups[0].author);
   });
 
-  it('lets only an administrator turn a request into an organization', async () => {
+  it('lets only a platform admin turn a request into an organization', async () => {
     const body = { name: 'Joshi Infra Works', planCode: 'standard', admin: { name: 'Meena Joshi', email: 'meena@joshi.test' }, fromEnquiryId: requestId };
-    assert.equal((await manager.post('/admin/organizations').send(body)).status, 403);
+    assert.equal((await subscriber.post('/admin/organizations').send(body)).status, 403);
 
     const res = await platform.post('/admin/organizations').send(body);
     assert.equal(res.status, 201);

@@ -49,7 +49,7 @@ export async function generateForOrganizations(db, { periodStart = previousWeekS
 }
 
 async function notifyAdmins(q, { orgId, bundleId, snapshot, baseUrl }) {
-  const admins = await q.many(`SELECT email, name FROM users WHERE organization_id = $1 AND is_active AND role = 'tenant_admin'`, [orgId]);
+  const admins = await q.many(`SELECT email, name FROM users WHERE organization_id = $1 AND is_active AND role = 'subscriber'`, [orgId]);
   // Open this week's report directly (after sign-in the portal returns to it).
   const reportUrl = bundleId ? `${baseUrl}/app/reports/${bundleId}` : `${baseUrl}/app/reports`;
   for (const a of admins) {

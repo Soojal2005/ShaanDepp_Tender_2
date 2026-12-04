@@ -2,11 +2,14 @@
  * Roles and permissions. The server decides everything from the signed-in
  * user's stored role; nothing about identity is ever read from request headers.
  *
- * Client accounts:  subscriber, tenant_admin
- * Shan-Deep staff:  analyst, case_manager, platform_admin
+ * The platform has exactly two kinds of account:
+ *   subscriber     - a client login (the paying customer and any colleagues
+ *                    sharing their account's seats)
+ *   platform_admin - Shan-Deep staff, who run every operational and
+ *                    administrative part of the platform
  */
-export const CLIENT_ROLES = Object.freeze(['subscriber', 'tenant_admin']);
-export const STAFF_ROLES = Object.freeze(['analyst', 'case_manager', 'platform_admin']);
+export const CLIENT_ROLES = Object.freeze(['subscriber']);
+export const STAFF_ROLES = Object.freeze(['platform_admin']);
 
 export const isStaffRole = (role) => STAFF_ROLES.includes(role);
 
@@ -20,17 +23,17 @@ const PERMISSIONS = Object.freeze({
   'ingestion:manage': ['platform_admin'],
   'queue:manage': ['platform_admin'],
   'jobs:manage': ['platform_admin'],
-  'reports:release': ['platform_admin', 'case_manager'],
+  'reports:release': ['platform_admin'],
   'subscriptions:manage': ['platform_admin'],
   'reports:generate': ['platform_admin'],
   // Staff working areas
-  'enquiries:view': ['platform_admin', 'analyst', 'case_manager'],
-  'cases:work': ['platform_admin', 'analyst', 'case_manager'],
-  'cases:assign': ['platform_admin', 'case_manager'],
+  'enquiries:view': ['platform_admin'],
+  'cases:work': ['platform_admin'],
+  'cases:assign': ['platform_admin'],
   // Document building is client-request work, like enquiries and cases.
-  'documents:manage': ['platform_admin', 'analyst', 'case_manager'],
-  // Inside a client organization
-  'members:manage': ['tenant_admin'],
+  'documents:manage': ['platform_admin'],
+  // Inside a client organization: any subscriber manages their account's logins.
+  'members:manage': ['subscriber'],
 });
 
 export function can(user, permission) {

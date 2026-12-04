@@ -167,7 +167,7 @@ async function logActivity(q, caseId, actor, action) {
 }
 
 async function managers(q) {
-  return q.many(`SELECT id, name, email FROM users WHERE role IN ('case_manager', 'platform_admin') AND is_active ORDER BY id`);
+  return q.many(`SELECT id, name, email FROM users WHERE role = 'platform_admin' AND is_active ORDER BY id`);
 }
 
 /**
@@ -241,7 +241,7 @@ export async function updateCase(q, actor, caseId, patch) {
 export async function assignCase(q, actor, caseId, userId) {
   let person = null;
   if (userId !== null) {
-    person = await q.maybeOne(`SELECT id, name FROM users WHERE id = $1 AND is_active AND role IN ('analyst', 'case_manager', 'platform_admin')`, [userId]);
+    person = await q.maybeOne(`SELECT id, name FROM users WHERE id = $1 AND is_active AND role = 'platform_admin'`, [userId]);
     if (!person) throw badRequest('Choose an active member of the Shan-Deep team');
   }
   const done = await q.maybeOne('UPDATE submission_cases SET assigned_to = $2, assigned_name = $3, updated_at = now() WHERE id = $1 RETURNING id', [caseId, person?.id ?? null, person?.name ?? null]);
@@ -253,7 +253,7 @@ export async function assignCase(q, actor, caseId, userId) {
 async function notifyClient(q, caseRow, { stageRowId, stage, baseUrl }) {
   const people = await q.many(
     `SELECT DISTINCT u.id, u.name, u.email FROM users u
-      WHERE u.organization_id = $1 AND u.is_active AND (u.role = 'tenant_admin' OR u.id = $2)`, [caseRow.organization_id, caseRow.requested_by]);
+      WHERE u.organization_id = $1 AND u.is_active AND (u.role = 'subscriber' OR u.id = $2)`, [caseRow.organization_id, caseRow.requested_by]);
   for (const p of people) {
     await enqueueEmail(q, {
       orgId: caseRow.organization_id, kind: 'case_notice', to: p.email, subject: `Update on your submission request: ${stageLabel(stage)}`,
@@ -462,4 +462,4 @@ export async function deskSummary(q) {
   };
 }
 
-export const staffTeam = (q) => q.many(`SELECT id, name, role FROM users WHERE role IN ('analyst', 'case_manager', 'platform_admin') AND is_active ORDER BY name`);
+export const staffTeam = (q) => q.many(`SELECT id, name, role FROM users WHERE role = 'platform_admin' AND is_active ORDER BY name`);

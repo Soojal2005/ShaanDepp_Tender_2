@@ -47,8 +47,8 @@ describe('weekly bundle', () => {
     orgA = await createOrg(ctx.db, { name: 'Roads Co', planCode: 'standard' });
     orgB = await createOrg(ctx.db, { name: 'Other Co', planCode: 'premium' });
     orgAll = await createOrg(ctx.db, { name: 'No Profiles Co', planCode: 'basic' });
-    await createUser(ctx.db, { orgId: orgA, email: 'a@a.test', role: 'tenant_admin', name: 'Admin A' });
-    await createUser(ctx.db, { orgId: orgB, email: 'b@b.test', role: 'tenant_admin' });
+    await createUser(ctx.db, { orgId: orgA, email: 'a@a.test', role: 'subscriber', name: 'Admin A' });
+    await createUser(ctx.db, { orgId: orgB, email: 'b@b.test', role: 'subscriber' });
     platform = await signIn(ctx.app, 'admin@test.local');
 
     const [civil, power] = await run(async (q) => (await q.many(`SELECT id FROM tender_categories WHERE name IN ('Civil Works & Infrastructure', 'Electrical & Power') ORDER BY name`)).map((r) => r.id));
@@ -288,7 +288,7 @@ describe('weekly bundle', () => {
       assert.equal(before, 0, 'releasing never emailed anyone by default');
       const forAll = (await platform.get('/admin/reports/bundles')).body.bundles.find((b) => b.organizationId === orgAll);
       await platform.post('/admin/reports/release').send({ bundleId: forAll.id, notify: true });
-      await createUser(ctx.db, { orgId: orgAll, email: 'boss@all.test', role: 'tenant_admin' });
+      await createUser(ctx.db, { orgId: orgAll, email: 'boss@all.test', role: 'subscriber' });
       const second = await generateForOrganizations(ctx.db, { periodStart: addDays(WEEK, -7), orgId: orgAll });
       const prior = (await platform.get(`/admin/reports/bundles?period=${addDays(WEEK, -7)}`)).body.bundles[0];
       await platform.post('/admin/reports/release').send({ bundleId: prior.id, notify: true });

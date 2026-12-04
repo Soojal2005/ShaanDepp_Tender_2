@@ -172,11 +172,11 @@ export async function buildDigest(q, profile, { cap, now = new Date(), persist =
   return { ...result, digestId: digest.id };
 }
 
-/** Who receives a profile's emails: its recipients, else the person who created it, else the account admins. */
+/** Who receives a profile's emails: its recipients, else the person who created it, else the account's subscribers. */
 export async function recipientsFor(q, profile) {
   if (profile.recipient_emails.length) return [...new Set(profile.recipient_emails.map((e) => e.toLowerCase()))];
   const rows = await q.many(
-    `SELECT email FROM users WHERE is_active AND organization_id = $1 AND (id = $2 OR role = 'tenant_admin')
+    `SELECT email FROM users WHERE is_active AND organization_id = $1 AND (id = $2 OR role = 'subscriber')
       ORDER BY (id = $2) DESC LIMIT 3`,
     [profile.organization_id, profile.user_id ?? 0]
   );

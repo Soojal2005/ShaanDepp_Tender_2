@@ -26,60 +26,41 @@ Desk: click "New request" on a tender and track the case.
 They can see the stage, checklists, pre-bid queries, submission, result and shared documents, and upload documents in client slots.
 They never see internal strategy or notes.
 Reports: download the weekly report as PDF or Excel, but only after staff have released it.
-Profile / Help: view their own details, FAQs and contact options. Then sign out.
+Profile / Help: view their own details, FAQs and contact options, and manage the account's logins — open Profile and click Invite to add a colleague (up to 3 active logins per account by default), or deactivate one. Every subscriber login in an account is equal; any of them can manage the seats. Then sign out.
 
-3. Account Admin (client administrator, tenant_admin)
-Can do everything a Subscriber can, plus:
-Open Profile and click Invite to add a person as Subscriber or Account Admin.
-Each organization has at most 3 active logins by default.
-Promote or demote members, or deactivate them.
-
-4. Analyst (staff)
-Signs in and sees the same portal as clients, plus the admin menu Access Requests and Enquiries.
-Reads website enquiries and access requests, and moves them through New → Contacted → Qualified → Closed.
-Opens Desk, which is the staff view. It shows open cases by stage, deadline risk, unassigned cases and follow-ups due.
-Opens a case and works through it:
-Moves it through the 9 stages, from request received to follow-up.
-Writes the summary shared with the client.
-Ticks eligibility and technical checklists.
-Raises pre-bid queries and records the department's responses.
-Records the submission (online with a portal reference, or offline with courier details).
-Records the result, the EMD and the follow-ups.
-Uploads documents, marked internal or shared.
-Writes internal strategy and notes, attaches a rate analysis, and can mark a case cancelled or withdrawn.
-
-5. Case Manager (staff)
-Can do everything an Analyst can, plus:
-Assign a case to a staff owner.
-Reopen a closed case.
-Open Weekly Reports, preview each client's bundle, and release it to one client or to a whole plan. Releases are logged and can't be edited later.
-Gets an email whenever a client raises a new request, and reminders about unowned cases.
-
-6. Platform Admin (staff, full control)
-Can do everything a Case Manager can, plus:
-Organizations: create a client with a plan and first admin, edit it, suspend it, and invite, deactivate or reset passwords for its members.
+3. Platform Admin (Shan-Deep staff, full control)
+Signs in and sees the same portal as clients, plus the full admin menu. The platform admin is the single staff role and does all operational and administrative work:
+Access Requests and Enquiries: read website enquiries and access requests, and move them through New → Contacted → Qualified → Closed.
+Desk (staff view): open cases by stage, deadline risk, unassigned cases and follow-ups due. Open a case and work through it:
+Move it through the 9 stages, from request received to follow-up.
+Write the summary shared with the client.
+Tick eligibility and technical checklists.
+Raise pre-bid queries and record the department's responses.
+Record the submission (online with a portal reference, or offline with courier details).
+Record the result, the EMD and the follow-ups.
+Upload documents, marked internal or shared.
+Write internal strategy and notes, attach a rate analysis, and mark a case cancelled or withdrawn.
+Assign a case to a staff owner, and reopen a closed case. Gets an email whenever a client raises a new request, and reminders about unowned cases.
+Weekly Reports: generate each client's bundle, preview it, and release it to one client or to a whole plan. Releases are logged and can't be edited later.
+Organizations: create a client with a plan and first login, edit it, suspend it, and invite, deactivate or reset passwords for its members.
 Plans: edit alert limits, profile limits and login limits.
 Masters: edit states, cities, departments and categories, and resolve unmapped names from the feed.
 Ingestion: run or back-fill the tender data feed, and upload tenders from Excel.
 Mail queue: check email status, and send, retry or cancel messages.
 Jobs: see schedules and results, and run a job on demand.
-Weekly Reports: generate the bundles.
 Audit Log: read the record of sign-ins, admin changes, releases and case changes.
 Quick access map
-Area	Visitor	Subscriber	Account Admin	Analyst	Case Manager	Platform Admin
-Public site	✅	✅	✅	✅	✅	✅
-Search, alerts, results, own reports	❌	✅	✅	✅	✅	✅
-Invite members	❌	❌	✅	❌	❌	✅ (via Organizations)
-Work cases	❌	request only	request only	✅	✅	✅
-Assign and reopen cases	❌	❌	❌	❌	✅	✅
-Release reports	❌	❌	❌	❌	✅	✅
-Enquiries inbox	❌	❌	❌	✅	✅	✅
-Orgs, plans, masters, ingestion, mail, jobs, audit	❌	❌	❌	❌	❌	✅
-For local testing, the dev seed creates one demo login per portal role:
+Area	Visitor	Subscriber	Platform Admin
+Public site	✅	✅	✅
+Search, alerts, results, own reports	❌	✅	✅
+Manage account logins	❌	✅	✅ (via Organizations)
+Work, assign and reopen cases	❌	request only	✅
+Release reports	❌	❌	✅
+Enquiries inbox	❌	❌	✅
+Orgs, plans, masters, ingestion, mail, jobs, audit	❌	❌	✅
+For local testing, the dev seed creates one demo login per role, plus a second subscriber so the account roster has more than one login:
 
-admin@demo.test
-analyst@demo.test
-manager@demo.test
-owner@demo.test (Account Admin)
-subscriber@demo.test
+admin@demo.test (Platform Admin)
+owner@demo.test (Subscriber)
+subscriber@demo.test (Subscriber)
 All use a shared demo password defined in the seed. Demo accounts are refused in production.

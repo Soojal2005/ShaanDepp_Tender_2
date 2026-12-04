@@ -3,6 +3,7 @@ import { requireAuth, requirePermission, withSystemDb, withUserDb } from '../aut
 import { config } from '../config.js';
 import { asyncHandler, badRequest, notFound } from '../errors.js';
 import { actorOf } from '../services/audit.js';
+import { marketOverview } from '../services/analytics.js';
 import { generateForOrganizations, releaseBundle, releaseToPlan } from '../services/bundle/index.js';
 import { isMonday, previousWeekStart } from '../services/bundle/period.js';
 import { bundlePdf } from '../services/bundle/pdf.js';
@@ -20,6 +21,11 @@ const periodStart = z.string().refine(isMonday, 'must be a Monday (YYYY-MM-DD)')
 export function reportRoutes() {
   const r = Router();
   r.use(requireAuth);
+
+  // Whole-market analytics for the Reports & Analytics dashboard.
+  r.get('/analytics', asyncHandler(async (req, res) => {
+    res.json(await withUserDb(req, (q) => marketOverview(q)));
+  }));
 
   r.get('/bundles', asyncHandler(async (req, res) => {
     const rows = await withUserDb(req, (q) => q.many(
