@@ -8,6 +8,8 @@
  * titles and BOQ text (tenders carry no "industry" column, so the industry is
  * matched through these keywords and the subscriber's own keywords).
  */
+import { distinctiveSeedsForIndustry } from './marketCategories.js';
+
 export const INDUSTRIES = Object.freeze([
   { value: 'Information Technology & Hardware', seed: ['computer', 'laptop', 'desktop', 'server', 'printer', 'scanner', 'software', 'networking', 'ups', 'projector'] },
   { value: 'CCTV & Security Systems', seed: ['cctv', 'surveillance', 'camera', 'access control', 'security system', 'biometric'] },
@@ -35,10 +37,27 @@ export const INDUSTRIES = Object.freeze([
 
 const BY_VALUE = new Map(INDUSTRIES.map((i) => [i.value.toLowerCase(), i]));
 
-/** The keyword terms an industry label expands into (empty for unknown / "Other"). */
+/**
+ * The keyword terms an industry label expands into (empty for unknown / "Other").
+ * This is the industry's own base seeds PLUS the distinctive seeds of the GeM
+ * market categories that roll up to it (see content/marketCategories.js), so that
+ * choosing an industry already matches those popular product/service lines. Only
+ * the distinctive seeds are folded in — floody single words are excluded there —
+ * so matching stays specific. Deduped case-insensitively, base seeds first.
+ */
 export function seedKeywordsForIndustry(industry) {
   if (!industry) return [];
-  return BY_VALUE.get(String(industry).trim().toLowerCase())?.seed ?? [];
+  const entry = BY_VALUE.get(String(industry).trim().toLowerCase());
+  if (!entry) return [];
+  const seen = new Set();
+  const out = [];
+  for (const term of [...entry.seed, ...distinctiveSeedsForIndustry(entry.value)]) {
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(term);
+  }
+  return out;
 }
 
 /**

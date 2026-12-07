@@ -10,6 +10,7 @@
  *    in BELOW the department's estimate.
  */
 import { z } from 'zod';
+import { seedForCategory } from '../content/marketCategories.js';
 import { notFound } from '../errors.js';
 
 export const MIN_SAMPLE = 5;
@@ -23,6 +24,10 @@ const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD');
 
 export const awardFiltersSchema = z.object({
   q: z.string().trim().max(200).optional(),
+  // A GeM market-category key (content/marketCategories.js). Expanded server-side
+  // into that category's seed terms and OR-matched, so every award about the
+  // product/service is returned, not just those naming it one particular way.
+  marketCategory: z.string().trim().max(80).optional(),
   departmentIds: list(intId),
   stateIds: list(intId),
   categoryIds: list(intId),
@@ -53,6 +58,17 @@ function buildWhere(f, { skip = [] } = {}) {
   for (const word of (f.q ?? '').split(/\s+/).filter(Boolean).slice(0, 6)) {
     const p = add(`%${escapeLike(word)}%`);
     where.push(`(a.tender_title ILIKE ${p} OR a.winner_name ILIKE ${p} OR a.item_name ILIKE ${p} OR a.tender_ref ILIKE ${p} OR a.work_order_ref ILIKE ${p})`);
+  }
+  // A market category OR-matches every one of its seed terms across the subject
+  // fields, so the whole product/service line is covered. ANDed with the rest of
+  // the filters; unknown keys expand to nothing and add no clause.
+  const seeds = seedForCategory(f.marketCategory);
+  if (seeds.length) {
+    const ors = seeds.map((term) => {
+      const p = add(`%${escapeLike(term)}%`);
+      return `a.tender_title ILIKE ${p} OR a.item_name ILIKE ${p} OR a.category ILIKE ${p}`;
+    });
+    where.push(`(${ors.join(' OR ')})`);
   }
   if (f.winner) where.push(`a.winner_name ILIKE ${add(`%${escapeLike(f.winner)}%`)}`);
   if (!skip.includes('department') && f.departmentIds.length) where.push(`a.department_id = ANY(${add(f.departmentIds)}::int[])`);

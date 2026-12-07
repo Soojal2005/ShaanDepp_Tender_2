@@ -18,6 +18,7 @@ import { Router } from 'express';
 import ExcelJS from 'exceljs';
 import { requireAuth, withUserDb } from '../auth/middleware.js';
 import { asyncHandler } from '../errors.js';
+import { seedForCategory } from '../content/marketCategories.js';
 import { DEFAULTS, GOV_LEVELS, opportunityReport } from '../services/opportunities.js';
 import { listView } from '../services/tenderSearch.js';
 import { loadUserInterest } from '../services/userInterest.js';
@@ -52,6 +53,10 @@ const words = z
 
 const scopeSchema = z.object({
   keywords: words.optional(),
+  // A GeM market-category key (content/marketCategories.js): when given, its seed
+  // terms are the scope, so the pipeline report covers that whole product/service
+  // line. Explicit `keywords` still win over it.
+  marketCategory: z.string().trim().max(80).optional(),
   levels: words.optional(),
   stateIds: words.optional(),
   months: z.coerce.number().int().min(3).max(36).optional(),
@@ -64,10 +69,14 @@ const scopeSchema = z.object({
 async function resolveScope(q, userId, query) {
   const input = parse(scopeSchema, query);
   const asked = input.keywords !== undefined;
+  const categorySeeds = input.marketCategory ? seedForCategory(input.marketCategory) : [];
   let keywords = input.keywords ?? [];
   let keywordSource = asked ? 'custom' : 'none';
 
-  if (!asked) {
+  if (!asked && categorySeeds.length) {
+    keywords = categorySeeds;
+    keywordSource = 'category';
+  } else if (!asked) {
     const interest = await loadUserInterest(q, userId);
     keywords = interest.keywords ?? [];
     keywordSource = keywords.length ? 'profile' : 'none';
@@ -90,6 +99,7 @@ async function resolveScope(q, userId, query) {
   return {
     userId,
     keywords,
+    marketCategory: input.marketCategory ?? null,
     levels,
     stateIds,
     lookbackMonths: input.months ?? DEFAULTS.lookbackMonths,
@@ -112,6 +122,7 @@ async function buildFor(req) {
       scope: {
         keywords: scope.keywords,
         keywordSource: scope.keywordSource,
+        marketCategory: scope.marketCategory,
         levels: scope.levels,
         stateIds: scope.stateIds,
         lookbackMonths: scope.lookbackMonths,
