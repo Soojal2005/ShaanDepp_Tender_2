@@ -449,3 +449,93 @@ describe('subscription product catalogue (admin)', () => {
     })).status, 403);
   });
 });
+
+describe('admin granting a subscription directly (no payment)', () => {
+  let ctx, admin, grantee, granteeId, orgId;
+
+  before(async () => {
+    ctx = await makeContext();
+    orgId = await createOrg(ctx.db, { name: 'Comped Co' });
+    granteeId = await createUser(ctx.db, { orgId, email: 'grantee@comped.test', role: 'subscriber' });
+    admin = await signIn(ctx.app, 'admin@test.local');
+    grantee = await signIn(ctx.app, 'grantee@comped.test');
+  });
+  after(async () => { await ctx.close(); });
+
+  it('gives the subscriber a subscription they can see, and opens the feature at once', async () => {
+    // Closed before the grant (enforcement is on in this file).
+    assert.equal((await grantee.get('/reports/bundles')).status, 403, 'analytics is gated before the grant');
+    assert.deepEqual((await grantee.get('/subscriptions')).body.subscriptions, [], 'nothing yet');
+
+    const res = await admin.post('/admin/subscriptions/grant').send({
+      userId: granteeId, planCode: 'analytics', durationDays: 366, note: 'Comped — paid off-platform',
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.renewal, false);
+    assert.equal(res.body.subscription.planCode, 'analytics');
+    assert.equal(res.body.subscription.status, 'active');
+    assert.equal(res.body.subscription.durationDays, 366);
+
+    // The subscriber's own screen shows it — the whole point of the fix.
+    const mine = await grantee.get('/subscriptions');
+    const live = mine.body.subscriptions.find((s) => s.planCode === 'analytics');
+    assert.ok(live, 'the granted subscription appears on the subscriber side');
+    assert.equal(live.status, 'active');
+    assert.equal(live.note, 'Comped — paid off-platform');
+    assert.equal(live.remaining.band, 'green');
+
+    // And the gated area is open now, with no payment anywhere.
+    assert.equal((await grantee.get('/reports/bundles')).status, 200, 'the analytics area is open now');
+  });
+
+  it('extends a live grant instead of starting a second row', async () => {
+    const before = await ctx.db.withContext(SYSTEM, (q) => q.one(
+      `SELECT s.id, s.expires_at FROM subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
+        WHERE s.user_id = $1 AND p.code = 'analytics' AND s.status = 'active'`, [granteeId]));
+
+    const res = await admin.post('/admin/subscriptions/grant').send({
+      userId: granteeId, planCode: 'analytics', durationDays: 183,
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.renewal, true, 'a live term is extended');
+
+    const rows = await ctx.db.withContext(SYSTEM, (q) => q.many(
+      `SELECT s.id, s.expires_at, s.duration_days FROM subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
+        WHERE s.user_id = $1 AND p.code = 'analytics'`, [granteeId]));
+    assert.equal(rows.length, 1, 'still one row, not two');
+    assert.equal(rows[0].duration_days, 366 + 183, 'the two terms add up');
+    assert.ok(new Date(rows[0].expires_at).getTime() > new Date(before.expires_at).getTime(), 'it ends later than before');
+  });
+
+  it('comps even a retired product', async () => {
+    const analytics = (await admin.get('/admin/subscriptions/plans')).body.plans.find((p) => p.code === 'analytics');
+    await admin.put(`/admin/subscriptions/plans/${analytics.id}`).send({
+      name: analytics.name, features: analytics.features, sortOrder: analytics.sortOrder, isActive: false,
+    });
+    // A customer could not BUY it now, but staff may still grant it.
+    const res = await admin.post('/admin/subscriptions/grant').send({
+      userId: granteeId, planCode: 'web', durationDays: 30,
+    });
+    assert.equal(res.status, 201);
+    // restore so other ordering is unaffected
+    await admin.put(`/admin/subscriptions/plans/${analytics.id}`).send({
+      name: analytics.name, features: analytics.features, sortOrder: analytics.sortOrder, isActive: true,
+    });
+  });
+
+  it('refuses a bad plan, user, term, or caller', async () => {
+    assert.equal((await admin.post('/admin/subscriptions/grant')
+      .send({ userId: granteeId, planCode: 'nope', durationDays: 183 })).status, 400);
+    assert.equal((await admin.post('/admin/subscriptions/grant')
+      .send({ userId: 999999, planCode: 'analytics', durationDays: 183 })).status, 404);
+    assert.equal((await admin.post('/admin/subscriptions/grant')
+      .send({ userId: granteeId, planCode: 'analytics', durationDays: 0 })).status, 400);
+    assert.equal((await admin.post('/admin/subscriptions/grant')
+      .send({ userId: granteeId, planCode: 'analytics', durationDays: 9999 })).status, 400);
+    // A subscriber cannot grant themselves anything.
+    assert.equal((await grantee.post('/admin/subscriptions/grant')
+      .send({ userId: granteeId, planCode: 'analytics', durationDays: 183 })).status, 403);
+    assert.equal((await anon(ctx.app).post('/admin/subscriptions/grant')
+      .send({ userId: granteeId, planCode: 'analytics', durationDays: 183 })).status, 401);
+  });
+});

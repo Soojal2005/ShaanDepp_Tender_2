@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Mail, UserPlus } from 'lucide-react';
+import { Gift, Mail, UserPlus } from 'lucide-react';
 import { Badge, Button, Card, ErrorNote, Field, Loading, Modal, PageHeader } from '../../components/ui.jsx';
 import { useToast } from '../../components/Toast.jsx';
 import { api } from '../../lib/api.js';
-import { formatDateTime } from '../../lib/format.js';
+import { formatDate, formatDateTime } from '../../lib/format.js';
 import { useAction, useAsync } from '../../lib/hooks.js';
 import { statusTone } from './Organizations.jsx';
 
@@ -141,12 +141,92 @@ function InviteMember({ org, onClose, onDone }) {
   );
 }
 
+// The 6- and 12-month terms sold on the portal (DURATIONS in subscriptions.js),
+// offered here as the default grant lengths. The backend accepts any 1-1830.
+const GRANT_DURATIONS = [[183, '6 months (183 days)'], [366, '1 year (366 days)']];
+
+/**
+ * Grant one subscriber a subscription directly — no payment, no request. Writes
+ * the per-user `subscriptions` row the subscriber actually sees, which the
+ * org-level "Plan" dropdown above never did. `plans` is the SELLABLE product
+ * catalogue (/admin/subscriptions/plans), not the org plans in OrgForm.
+ */
+function GrantModal({ member, plans, onClose, onDone }) {
+  const { pending, run } = useAction();
+  const [form, setForm] = useState({ planCode: plans[0]?.code ?? '', durationDays: 366, note: '' });
+  const [error, setError] = useState(null);
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError(null);
+    const result = await run(() =>
+      api.post('/admin/subscriptions/grant', {
+        userId: member.id,
+        planCode: form.planCode,
+        durationDays: Number(form.durationDays),
+        note: form.note.trim() || undefined,
+      })
+    );
+    if (!result.ok) return setError(result.error);
+    onDone(result.value);
+  };
+
+  const chosen = plans.find((p) => p.code === form.planCode);
+
+  return (
+    <Modal
+      title={`Grant a subscription to ${member.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="submit" form="grant-form" pending={pending} disabled={!form.planCode}>Grant subscription</Button>
+        </>
+      }
+    >
+      <ErrorNote error={error} />
+      <p className="muted" style={{ marginTop: 0 }}>
+        No payment is taken. The subscriber sees it immediately. An existing active term for the same product is extended, not replaced.
+      </p>
+      {plans.length === 0 ? (
+        <ErrorNote error={{ message: 'No sellable products are configured yet. Add one under Client Subscriptions first.' }} />
+      ) : (
+        <form id="grant-form" onSubmit={submit}>
+          <Field label="Product">
+            {(p) => (
+              <select {...p} className="select" value={form.planCode} onChange={set('planCode')} required>
+                {plans.map((pl) => <option key={pl.code} value={pl.code}>{pl.name}</option>)}
+              </select>
+            )}
+          </Field>
+          {chosen?.features?.length ? (
+            <p className="cell-sub" style={{ marginTop: -6 }}>Unlocks: {chosen.features.join(', ')}</p>
+          ) : null}
+          <Field label="Term">
+            {(p) => (
+              <select {...p} className="select" value={form.durationDays} onChange={set('durationDays')}>
+                {GRANT_DURATIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            )}
+          </Field>
+          <Field label="Note" optional="optional" hint="Why this was granted — shown on the subscription for other staff.">
+            {(p) => <input {...p} className="input" value={form.note} onChange={set('note')} maxLength={2000} placeholder="e.g. Comped — paid by cheque, ref 4821" />}
+          </Field>
+        </form>
+      )}
+    </Modal>
+  );
+}
+
 export default function OrganizationDetail() {
   const { orgId } = useParams();
   const toast = useToast();
   const detail = useAsync(() => api.get(`/admin/organizations/${orgId}`), [orgId]);
   const plans = useAsync(async () => (await api.get('/admin/plans')).plans, []);
+  const subPlans = useAsync(async () => (await api.get('/admin/subscriptions/plans')).plans, []);
   const [inviting, setInviting] = useState(false);
+  const [granting, setGranting] = useState(null);
   const [busyId, setBusyId] = useState(null);
 
   const act = async (member, fn, doneMessage) => {
@@ -195,6 +275,12 @@ export default function OrganizationDetail() {
                   <td>{m.lastLoginAt ? formatDateTime(m.lastLoginAt) : 'Never'}</td>
                   <td>
                     <div className="row-actions">
+                      {!org.isStaffOrg && (
+                        <Button size="sm" variant="outline" disabled={busyId === m.id || !m.isActive}
+                          onClick={() => setGranting(m)}>
+                          <Gift size={13} />Grant subscription
+                        </Button>
+                      )}
                       <Button size="sm" variant="outline" disabled={busyId === m.id || !m.isActive}
                         onClick={() => act(m, () => api.post(`/admin/users/${m.id}/reset-password`), 'Password reset email queued')}>
                         <Mail size={13} />Reset password
@@ -217,6 +303,24 @@ export default function OrganizationDetail() {
           org={org}
           onClose={() => setInviting(false)}
           onDone={() => { setInviting(false); toast.success('Invitation sent'); detail.reload(); }}
+        />
+      )}
+
+      {granting && subPlans.data && (
+        <GrantModal
+          member={granting}
+          plans={subPlans.data}
+          onClose={() => setGranting(null)}
+          onDone={(res) => {
+            const sub = res?.subscription;
+            setGranting(null);
+            toast.success(
+              sub
+                ? `${granting.name}: ${sub.planName} ${res.renewal ? 'extended' : 'active'} until ${formatDate(sub.expiresAt)}`
+                : `Subscription granted to ${granting.name}`
+            );
+            detail.reload();
+          }}
         />
       )}
     </>

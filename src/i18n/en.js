@@ -377,6 +377,16 @@ export default {
   },
 
   analytics: {
+    scopeMarket: 'Whole market', scopeInterest: 'In my interest',
+    scopeHintMarket: 'Every tracked tender, across all sectors and states.',
+    scopeHintInterest: 'Only the tenders matching your alert profiles — your keywords, states and typical tender size.',
+    interestBasis: 'Scoped to {keywords} across {states}.',
+    interestBasisKeywordsOnly: 'Scoped to {keywords}.',
+    interestBasisStatesOnly: 'Scoped to tenders in {states}.',
+    interestKeywordsN: '{n} keywords', interestStatesN: '{n} states', interestAllStates: 'all states',
+    noInterestTitle: 'Tell us what you are after',
+    noInterestHint: 'Add an alert profile with your keywords and states, and this view narrows the whole market down to just the tenders that fit you.',
+    setAlerts: 'Set up alerts',
     dataAsOf: 'Market data as of {date}',
     kpiTotal: 'Tenders tracked', kpiSourcesNote: 'across {n} sources',
     kpiOpen: 'Open now', kpiClosingNote: '{n} closing in 72h',

@@ -378,6 +378,16 @@ export default {
   },
 
   analytics: {
+    scopeMarket: 'पूरा बाज़ार', scopeInterest: 'मेरी रुचि के अनुसार',
+    scopeHintMarket: 'सभी क्षेत्रों और राज्यों के सभी ट्रैक किए गए टेंडर।',
+    scopeHintInterest: 'केवल वे टेंडर जो आपकी अलर्ट प्रोफ़ाइल से मेल खाते हैं — आपके कीवर्ड, राज्य और सामान्य टेंडर आकार।',
+    interestBasis: '{keywords} पर, {states} में सीमित।',
+    interestBasisKeywordsOnly: '{keywords} पर सीमित।',
+    interestBasisStatesOnly: '{states} के टेंडर तक सीमित।',
+    interestKeywordsN: '{n} कीवर्ड', interestStatesN: '{n} राज्य', interestAllStates: 'सभी राज्य',
+    noInterestTitle: 'हमें बताएँ आप क्या खोज रहे हैं',
+    noInterestHint: 'अपने कीवर्ड और राज्यों के साथ एक अलर्ट प्रोफ़ाइल जोड़ें, और यह दृश्य पूरे बाज़ार को केवल आपके अनुकूल टेंडरों तक सीमित कर देगा।',
+    setAlerts: 'अलर्ट सेट करें',
     dataAsOf: 'बाज़ार डेटा {date} तक',
     kpiTotal: 'कुल ट्रैक टेंडर', kpiSourcesNote: '{n} स्रोतों में',
     kpiOpen: 'अभी खुले', kpiClosingNote: '72 घंटे में {n} बंद',
