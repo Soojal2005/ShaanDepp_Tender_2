@@ -8,6 +8,21 @@ This is a living plan. Phase A is **implemented in this session**; Phases B–C 
 
 ---
 
+## ⚠️ Status update — 8 Dec 2026: NIC GePNIC migrated to a captcha-gated SPA
+
+Live verification (Playwright, against central `eprocure.gov.in`/`etenders.gov.in` + the Kerala/UP/Tamil Nadu/West Bengal state portals) found the NIC **GePNIC** family has moved from the legacy "Tapestry" servlet to **NextGen GePNIC** — an Angular SPA served under `/nggepnic` with a JSON backend (`nggepnic_home_service`). The old `?page=…&service=page` deep links now return a ~2.5 KB "eTender System" exception shell, and **both the public "Tenders by Closing Date" listing and the "Results of Tenders" (AOC) view are now captcha-gated searches** — clicking *Search* is blocked client-side until a verification code is entered. There is no captcha-free listing left.
+
+Consequences:
+- The **GePNIC browser sweep (`crawl-gepnic`) and the AOC/results crawler (`crawl-gepnic-results`) can no longer read these portals** — reading them now requires solving a captcha, which the guardrails forbid. The crawler was updated to **detect NextGen and report it honestly** (`health.aoc.nextgen` / `captcha`, and a clear `tenders()` error) instead of failing silently.
+- The **bespoke adapters** (ISRO, HPCL, BPCL, nProcure, Bihar, Vupadhi, POWERGRID, CPWD) and **GeM** run their own non-GePNIC flows and are **unaffected** — they keep working.
+- The NIC **MIS-reports portal** (`gepnicreports.gov.in`) was evaluated as an alternative source and **ruled out**: it is unreachable (TCP 443/80 time out) from the production box and two other networks — restricted to gov/NICNET.
+
+**Decision (8 Dec 2026):** treat the full GePNIC scrape as **retired**; rely on the unaffected adapters + GeM and on the **Tenderbook vendor feed** for results — its API key expired 2026-10-25 and must be renewed to re-enable `TENDERBOOK_SYNC`. Restoring comprehensive GePNIC results/awards would require a human-in-the-loop captcha relay (`GEPNIC_SESSION_ENABLED`, `services/gepnic/relay.js`).
+
+Phases A–C below predate this migration; read them with this banner in mind.
+
+---
+
 ## Guardrails (apply to all phases)
 - **Public data only.** No login/DSC/captcha circumvention, no robots.txt violation, no scraping of competitor aggregators. (GeM: crawled since 26 Nov 2026 by a business decision — see [GeM](#gem--crawled-by-business-decision-26-nov-2026) below.)
 - **Data honesty.** A figure the source did not publish stays `NULL` and shows as "Not Disclosed by Department" — never zero, never estimated. (See the placeholder note in §4.)
