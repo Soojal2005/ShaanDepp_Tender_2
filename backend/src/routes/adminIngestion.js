@@ -34,6 +34,99 @@ export function adminIngestionRoutes({ makeClient = createTenderbookClient } = {
   const r = Router();
   r.use(requirePermission('ingestion:manage'));
 
+  // ===================== TEMP DIAGNOSTIC — REMOVE AFTER MIS CHECK =====================
+  // GET /api/v1/admin/ingestion/diag/mis-probe[?render=1]
+  // One-off: tests whether THIS deployed box can reach the NIC GePNIC MIS-reports
+  // host and whether its landing is captcha-free (the eprocure/state portals have
+  // migrated to a captcha-gated SPA, so MIS-reports is the candidate captcha-free
+  // source). Admin-only via the router guard above; GET, so no CSRF token needed —
+  // just open it in a browser tab where you are logged in as platform_admin. The
+  // target host is hardcoded (no user input), so this is not an SSRF proxy.
+  // Read-only. Delete this whole block once the output has been captured.
+  r.get(
+    '/diag/mis-probe',
+    asyncHandler(async (req, res) => {
+      const net = await import('node:net');
+      const dnsp = (await import('node:dns')).promises;
+      const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
+      const HOST = 'gepnicreports.gov.in';
+      const URLS = ['https://gepnicreports.gov.in/eprocreports/eproc/', 'https://gepnicreports.gov.in/'];
+      const scan = (html) => {
+        const h = String(html || '');
+        const kw = ['Award of Contract', 'AOC', 'Awarded', 'Results of Tenders', 'Tender Status', 'List of Tenders', 'Organisation', 'Department', 'Corrigendum']
+          .filter((k) => new RegExp(k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(h));
+        const links = [];
+        const re = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+        let m;
+        while ((m = re.exec(h)) && links.length < 50) {
+          const text = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (text) links.push({ text, href: m[1] });
+        }
+        return {
+          title: (h.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1]?.replace(/\s+/g, ' ').trim() || null,
+          captcha: {
+            img: /<img[^>]+(?:src|id|alt)=["'][^"']*captcha/i.test(h),
+            input: /<input[^>]+(?:name|id)=["'][^"']*captcha/i.test(h),
+            prompt: /enter\s+(?:the\s+)?(?:characters|verification|captcha)|verification code|image you see/i.test(h),
+          },
+          tables: (h.match(/<table\b/gi) || []).length,
+          trs: (h.match(/<tr\b/gi) || []).length,
+          selects: [...h.matchAll(/<select\b[^>]*(?:name|id)=["']?([^"'>\s]+)/gi)].map((x) => x[1]).slice(0, 15),
+          forms: [...h.matchAll(/<form\b[^>]*action=["']([^"']+)["']/gi)].map((x) => x[1]).slice(0, 15),
+          keywords: kw,
+          links,
+        };
+      };
+      const tcp = (host, port, ms = 5000) => new Promise((resolve) => {
+        const s = net.connect(port, host);
+        s.setTimeout(ms);
+        s.on('connect', () => { resolve('OPEN'); s.destroy(); });
+        s.on('timeout', () => { resolve('TIMEOUT'); s.destroy(); });
+        s.on('error', (e) => resolve('ERR:' + e.code));
+      });
+      const httpGet = async (url, ms = 10000) => {
+        const ac = new AbortController();
+        const t = setTimeout(() => ac.abort(), ms);
+        try {
+          const resp = await fetch(url, { redirect: 'follow', signal: ac.signal, headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' } });
+          const body = await resp.text();
+          return { ok: true, status: resp.status, finalUrl: resp.url, ct: resp.headers.get('content-type') || '', len: body.length, body };
+        } catch (e) { return { ok: false, error: e.message }; } finally { clearTimeout(t); }
+      };
+
+      const out = { node: process.version, at: new Date().toISOString(), dns: null, tcp: [], http: [], render: null };
+      try {
+        const addrs = await dnsp.lookup(HOST, { all: true });
+        out.dns = addrs;
+        for (const a of addrs.filter((x) => x.family === 4)) {
+          out.tcp.push({ addr: a.address, p443: await tcp(a.address, 443), p80: await tcp(a.address, 80) });
+        }
+      } catch (e) { out.dns = 'FAIL:' + (e.code || e.message); }
+
+      for (const url of URLS) {
+        const g = await httpGet(url);
+        out.http.push(g.ok ? { url, status: g.status, finalUrl: g.finalUrl, ct: g.ct, bytes: g.len, ...scan(g.body) } : { url, failed: g.error });
+      }
+
+      if (req.query.render === '1') {
+        try {
+          const { chromium } = await import('playwright');
+          const browser = await chromium.launch({ headless: true, executablePath: config.crawler?.chromiumPath || undefined, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+          try {
+            const pg = await (await browser.newContext({ locale: 'en-IN' })).newPage();
+            await pg.goto(URLS[0], { waitUntil: 'commit', timeout: 35000 }).catch(() => {});
+            await pg.waitForLoadState('domcontentloaded', { timeout: 35000 }).catch(() => {});
+            await new Promise((rz) => setTimeout(rz, 4000));
+            out.render = { url: URLS[0], finalUrl: pg.url(), title: await pg.title().catch(() => ''), ...scan(await pg.content()) };
+          } finally { await browser.close().catch(() => {}); }
+        } catch (e) { out.render = 'unavailable:' + e.message; }
+      }
+
+      res.json(out);
+    })
+  );
+  // =================== END TEMP DIAGNOSTIC — REMOVE AFTER MIS CHECK ===================
+
   r.get(
     '/status',
     asyncHandler(async (req, res) => {
