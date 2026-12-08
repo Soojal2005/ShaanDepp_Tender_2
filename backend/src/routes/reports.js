@@ -3,7 +3,7 @@ import { requireAuth, requirePermission, withSystemDb, withUserDb } from '../aut
 import { config } from '../config.js';
 import { asyncHandler, badRequest, notFound } from '../errors.js';
 import { actorOf } from '../services/audit.js';
-import { getMarketOverview } from '../services/analytics.js';
+import { getInterestOverview, getMarketOverview } from '../services/analytics.js';
 import { generateForOrganizations, releaseBundle, releaseToPlan } from '../services/bundle/index.js';
 import { isMonday, previousWeekStart } from '../services/bundle/period.js';
 import { bundlePdf } from '../services/bundle/pdf.js';
@@ -22,11 +22,18 @@ export function reportRoutes() {
   const r = Router();
   r.use(requireAuth);
 
-  // Whole-market analytics for the Reports & Analytics dashboard. The payload is
-  // the same for everyone and expensive to compute, so it is served from a
-  // process-wide cache (computed under system scope), not per request.
+  // Analytics for the Reports & Analytics dashboard. Two scopes:
+  //  - market (default): the whole market, the same for everyone, so it is
+  //    served from a process-wide cache computed under system scope.
+  //  - interest: scoped to THIS subscriber's alert-profile keywords/states/value
+  //    band, computed under their RLS context so it can read their profiles.
   r.get('/analytics', asyncHandler(async (req, res) => {
-    res.json(await getMarketOverview(req.app.locals.db));
+    const { scope } = parse(z.object({ scope: z.enum(['market', 'interest']).default('market') }), req.query);
+    if (scope === 'interest') {
+      const payload = await withUserDb(req, (q) => getInterestOverview(q, req.auth.user.id));
+      return res.json(payload);
+    }
+    res.json({ ...(await getMarketOverview(req.app.locals.db)), scope: 'market' });
   }));
 
   r.get('/bundles', asyncHandler(async (req, res) => {

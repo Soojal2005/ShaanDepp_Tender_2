@@ -11,7 +11,7 @@ import { asyncHandler } from '../errors.js';
 import { FEATURES } from '../auth/features.js';
 import { actorOf } from '../services/audit.js';
 import { SOURCES, STATUSES, listAll, listServices, updateRequest } from '../services/documents.js';
-import { adminListPlans, createPlan, priceRequest, rejectRequest, remaining, updatePlan } from '../services/subscriptions.js';
+import { adminListPlans, createPlan, grantSubscription, priceRequest, rejectRequest, remaining, updatePlan } from '../services/subscriptions.js';
 import { id, parse, z } from '../validate.js';
 
 // Same shape as the money validation the submission desk already uses.
@@ -166,6 +166,26 @@ export function adminSubscriptionRoutes() {
         };
       }),
     });
+  }));
+
+  /**
+   * Grant a subscription to one subscriber directly, with no payment — comping
+   * or restoring access. This is what makes an admin-assigned subscription
+   * actually appear on the subscriber's own screen: it writes the per-user
+   * `subscriptions` row the portal reads, unlike the org-level "Plan" dropdown.
+   */
+  r.post('/grant', asyncHandler(async (req, res) => {
+    const input = parse(
+      z.object({
+        userId: id,
+        planCode: z.string().trim().min(2).max(40),
+        durationDays: z.coerce.number().int().min(1).max(1830),
+        note: z.string().trim().max(2000).optional(),
+      }),
+      req.body
+    );
+    const result = await withSystemDb(req, (q) => grantSubscription(q, actorOf(req), input));
+    res.status(201).json(result);
   }));
 
   r.patch('/requests/:requestId', asyncHandler(async (req, res) => {

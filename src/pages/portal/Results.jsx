@@ -3,12 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Download, Search } from 'lucide-react';
 import { Badge, Button, Card, Empty, ErrorNote, Field, Loading, Modal, PageHeader } from '../../components/ui.jsx';
+import { marketCategoriesByGroup, marketCategoryByKey } from '../../content/marketCategories.js';
 import { useI18n } from '../../i18n/index.jsx';
 import { api } from '../../lib/api.js';
-import { formatDate, formatInr } from '../../lib/format.js';
+import { formatDate, formatInr, formatNumber } from '../../lib/format.js';
 import { useAsync } from '../../lib/hooks.js';
 
-const FILTER_KEYS = ['q', 'departmentIds', 'stateIds', 'categoryIds', 'from', 'to', 'ratePublished'];
+const FILTER_KEYS = ['q', 'marketCategory', 'departmentIds', 'stateIds', 'categoryIds', 'from', 'to', 'ratePublished'];
 
 function useFilters() {
   const [params, setParams] = useSearchParams();
@@ -42,6 +43,15 @@ function FilterBar({ f, masters }) {
   return (
     <Card>
       <form className="results-filters" onSubmit={(e) => { e.preventDefault(); f.set({ q: q.trim() }); }}>
+        <select className="select" style={{ flex: '1 1 220px' }} value={f.filters.marketCategory}
+          aria-label={t('results.categoryPicker')} onChange={(e) => f.set({ marketCategory: e.target.value })}>
+          <option value="">{t('results.allMarketCategories')}</option>
+          {marketCategoriesByGroup().map((grp) => (
+            <optgroup key={grp.key} label={grp.label}>
+              {grp.categories.map((cat) => <option key={cat.key} value={cat.key}>{cat.label}</option>)}
+            </optgroup>
+          ))}
+        </select>
         <div style={{ flex: '2 1 240px', position: 'relative' }}>
           <input className="input" value={q} placeholder={t('results.searchPlaceholder')} aria-label={t('results.search')} onChange={(e) => setQ(e.target.value)} />
         </div>
@@ -336,12 +346,141 @@ function Tenders({ f }) {
   );
 }
 
+/** A ranked horizontal bar chart for the bid-analysis tab. */
+function CatBars({ rows, dataKey = 'live', labelKey = 'label', fmt, aria, color = '#086C65' }) {
+  const data = rows.slice(0, 10);
+  if (!data.length) return null;
+  return (
+    <div className="chart-box" style={{ height: 40 + data.length * 30 }} role="img" aria-label={aria}>
+      <ResponsiveContainer width="100%" height="100%">
+        <BarChart data={data} layout="vertical" margin={{ left: 12, right: 24, top: 4, bottom: 4 }}>
+          <XAxis type="number" tick={{ fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} tickFormatter={fmt} />
+          <YAxis type="category" dataKey={labelKey} width={160} tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
+          <Tooltip formatter={(v) => (fmt ? fmt(v) : v)} cursor={{ fill: '#eef5f1' }} />
+          <Bar dataKey={dataKey} fill={color} radius={[0, 3, 3, 0]} />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+/**
+ * Bid analysis for the chosen market category, from the LIVE tenders/bids
+ * catalogue (the /opportunities report scoped by the category's keywords). This
+ * is full now, unlike award data, so a category always has bid analysis to show.
+ * With no category chosen it falls back to the subscriber's own keywords.
+ */
+function BidAnalysis({ f }) {
+  const { t, lang } = useI18n();
+  const cat = marketCategoryByKey(f.filters.marketCategory);
+  const query = useMemo(() => {
+    const q = {};
+    if (f.filters.marketCategory) q.marketCategory = f.filters.marketCategory;
+    if (f.filters.stateIds) q.stateIds = f.filters.stateIds;
+    return q;
+  }, [f.filters.marketCategory, f.filters.stateIds]);
+  const data = useAsync(() => api.get('/opportunities', { query }), [JSON.stringify(query)]);
+  const d = data.data;
+
+  const bands = d ? [
+    { label: t('analytics.band_under10L'), count: d.valueBands.under10Lakh },
+    { label: t('analytics.band_l10to1cr'), count: d.valueBands.tenLakhTo1Crore },
+    { label: t('analytics.band_cr1to10cr'), count: d.valueBands.oneToTenCrore },
+    { label: t('analytics.band_over10cr'), count: d.valueBands.over10Crore },
+    { label: t('analytics.band_undisclosed'), count: d.valueBands.undisclosed },
+  ] : [];
+  const depts = d ? d.byDepartment.map((x) => ({ label: x.department, live: x.live })) : [];
+  const states = d ? d.byState.map((x) => ({ label: x.isOther ? t('results.bidOtherStates', { n: x.otherCount }) : x.state, live: x.live })) : [];
+  const keywordRows = d ? d.byKeyword.map((k) => ({ label: k.keyword, live: k.live })) : [];
+  const inr = (v) => formatInr(v || null, '-');
+
+  return (
+    <>
+      <div className="note note-info">{t('results.bidDepthNote')}</div>
+      {data.loading && !d && <Loading label={t('common.loading')} />}
+      <ErrorNote error={data.error} onRetry={data.reload} retryLabel={t('common.retry')} />
+      {d && (
+        <>
+          <p className="cell-sub" style={{ margin: '0 0 12px' }}>
+            {cat
+              ? t('results.bidScopeCategory', { category: cat.label })
+              : d.scope.keywordSource === 'profile'
+                ? t('results.bidScopeProfile')
+                : t('results.bidScopeNone')}
+            {d.scope.keywords.length > 0 && ` · ${d.scope.keywords.join(', ')}`}
+          </p>
+
+          {d.summary.liveTenders === 0 && d.summary.publishedInWindow === 0 ? (
+            <Card><Empty title={t('results.bidEmpty')}>{t('results.bidEmptyHint')}</Empty></Card>
+          ) : (
+            <>
+              <div className="kpi-cards-grid">
+                {[[t('results.bidLive'), formatNumber(d.summary.liveTenders, lang)],
+                  [t('results.bidLiveValue'), inr(d.summary.liveValue)],
+                  [t('results.bidInWindow'), formatNumber(d.summary.publishedInWindow, lang)],
+                  [t('results.bidDepartments'), formatNumber(d.summary.departments, lang)]]
+                  .map(([label, value]) => (
+                    <div key={label} className="kpi-metric-card"><div className="kpi-numbers-wrap">
+                      <div className="kpi-big-value tabular-nums">{value}</div><div className="kpi-label-text">{label}</div>
+                    </div></div>
+                  ))}
+              </div>
+
+              <div className="grid-2">
+                <Card title={t('results.bidTrendTitle')}>
+                  <p className="cell-sub" style={{ marginTop: -4, marginBottom: 10 }}>{t('results.bidTrendSub', { months: d.scope.lookbackMonths })}</p>
+                  {d.monthly.length === 0 ? <Empty title={t('results.noResults')} /> : (
+                    <div className="chart-box" role="img" aria-label={t('results.bidTrendTitle')}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={d.monthly} margin={{ top: 8, right: 16, left: -8, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#dce7e1" />
+                          <XAxis dataKey="month" tick={{ fontSize: 10 }} axisLine={false} tickLine={false} />
+                          <YAxis tick={{ fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                          <Tooltip formatter={(v, n) => [formatNumber(v, lang), n === 'live' ? t('results.bidStillLive') : t('results.bidPublished')]} />
+                          <Line type="monotone" dataKey="count" name={t('results.bidPublished')} stroke="#086C65" strokeWidth={2} dot={{ r: 2 }} />
+                          <Line type="monotone" dataKey="live" name={t('results.bidStillLive')} stroke="#B06000" strokeWidth={2} dot={false} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </Card>
+                <Card title={t('results.bidBandsTitle')}>
+                  <p className="cell-sub" style={{ marginTop: -4, marginBottom: 10 }}>{t('results.bidBandsSub')}</p>
+                  <CatBars rows={bands} dataKey="count" aria={t('results.bidBandsTitle')} color="#35A28B" />
+                </Card>
+              </div>
+
+              <div className="grid-2">
+                <Card title={t('results.bidDeptTitle')}>
+                  <p className="cell-sub" style={{ marginTop: -4, marginBottom: 6 }}>{t('results.bidDeptSub')}</p>
+                  {depts.length === 0 ? <Empty title={t('results.noResults')} /> : <CatBars rows={depts} aria={t('results.bidDeptTitle')} />}
+                </Card>
+                <Card title={t('results.bidStateTitle')}>
+                  <p className="cell-sub" style={{ marginTop: -4, marginBottom: 6 }}>{t('results.bidStateSub')}</p>
+                  {states.length === 0 ? <Empty title={t('results.noResults')} /> : <CatBars rows={states} aria={t('results.bidStateTitle')} color="#4BA996" />}
+                </Card>
+              </div>
+
+              {keywordRows.length > 1 && (
+                <Card title={t('results.bidKeywordTitle')}>
+                  <p className="cell-sub" style={{ marginTop: -4, marginBottom: 6 }}>{t('results.bidKeywordSub')}</p>
+                  <CatBars rows={keywordRows} aria={t('results.bidKeywordTitle')} color="#2F8F7E" />
+                </Card>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 export default function Results() {
   const { t } = useI18n();
   const f = useFilters();
   const [, setParams] = useSearchParams();
   const masters = useAsync(() => api.get('/masters'), []);
-  const tabs = [['awards', t('results.tabAwards')], ['rates', t('results.tabRates')], ['tenders', t('results.tabTenders')]];
+  const tabs = [['awards', t('results.tabAwards')], ['bids', t('results.tabBids')], ['rates', t('results.tabRates')], ['tenders', t('results.tabTenders')]];
   return (
     <>
       <PageHeader title={t('results.title')} subtitle={t('results.subtitle')} crumbs={[{ label: t('nav.home'), to: '/app' }, { label: t('nav.results') }]} />
@@ -353,6 +492,7 @@ export default function Results() {
         ))}
       </div>
       {f.tab === 'awards' && <Awards f={f} />}
+      {f.tab === 'bids' && <BidAnalysis f={f} />}
       {f.tab === 'rates' && <Rates f={f} />}
       {f.tab === 'tenders' && <Tenders f={f} />}
     </>

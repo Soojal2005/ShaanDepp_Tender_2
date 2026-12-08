@@ -436,6 +436,68 @@ export async function activatePayment(q, actor, { paymentId, providerPaymentId =
   return { alreadyDone: false, subscription };
 }
 
+/**
+ * Grant a subscription directly, with no payment — the one entitlement path that
+ * is not request → price → pay. This is an administrator comping or restoring
+ * access (support, a sponsorship, a client paying off-platform), and it is why a
+ * subscription the admin creates actually shows up for the subscriber: it writes
+ * the same `subscriptions` row that `loadEntitlements` and the portal read, which
+ * the old org-level "Plan" dropdown never did.
+ *
+ * It mirrors `activatePayment` where it must: a live term is EXTENDED, never
+ * discarded, and the one-active-per-person-per-product index is respected the
+ * same way (lock the live row, add to it). The differences are deliberate —
+ * `payment_id` / `source_request_id` stay NULL, a `note` records why, and the
+ * term may be any sane length rather than only the two sold durations.
+ */
+export async function grantSubscription(q, actor, { userId, planCode, durationDays, note }) {
+  const days = Math.trunc(Number(durationDays));
+  if (!Number.isInteger(days) || days < 1 || days > 1830) {
+    throw badRequest('Choose a term between 1 and 1830 days.');
+  }
+  // Any plan, active or retired: an admin may comp a product that is no longer
+  // on sale. (createRequest requires is_active because a customer is buying.)
+  const plan = await q.maybeOne('SELECT id, code, name FROM subscription_plans WHERE code = $1', [planCode]);
+  if (!plan) throw badRequest(`Unknown plan: ${planCode}`);
+  const user = await q.maybeOne('SELECT id, organization_id FROM users WHERE id = $1', [userId]);
+  if (!user) throw notFound('User not found');
+
+  const cleanNote = (note ?? '').toString().trim().slice(0, 2000) || null;
+
+  const live = await q.maybeOne(
+    `SELECT id FROM subscriptions
+      WHERE user_id = $1 AND plan_id = $2 AND status = 'active' FOR UPDATE`,
+    [userId, plan.id]
+  );
+
+  let row;
+  if (live) {
+    row = await q.one(
+      `UPDATE subscriptions
+          SET expires_at = greatest(expires_at, now()) + make_interval(days => $2::int),
+              duration_days = duration_days + $2::int,
+              note = coalesce($3, note), updated_at = now()
+        WHERE id = $1 RETURNING *`,
+      [live.id, days, cleanNote]
+    );
+  } else {
+    row = await q.one(
+      `INSERT INTO subscriptions
+         (organization_id, user_id, plan_id, status, duration_days, starts_at, expires_at, note)
+       VALUES ($1, $2, $3, 'active', $4::int, now(), now() + make_interval(days => $4::int), $5)
+       RETURNING *`,
+      [user.organization_id, userId, plan.id, days, cleanNote]
+    );
+  }
+  await audit(q, actor, 'subscription.grant', 'subscription', row.id, {
+    plan: plan.code, userId, durationDays: days, renewal: Boolean(live), note: cleanNote,
+  });
+  return {
+    renewal: Boolean(live),
+    subscription: subscriptionView({ ...row, plan_code: plan.code, plan_name: plan.name }),
+  };
+}
+
 /** Record a failed attempt. The request stays priced so it can be tried again. */
 export async function failPayment(q, actor, { paymentId, reason }) {
   const payment = await q.maybeOne('SELECT id, status FROM payments WHERE id = $1 FOR UPDATE', [paymentId]);

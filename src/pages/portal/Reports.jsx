@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   Bar, BarChart, CartesianGrid, Cell, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -52,14 +53,47 @@ function HBar({ rows, labelKey = 'label', valueKey = 'count', fmt, color = '#086
   );
 }
 
+/** Whole-market vs. in-my-interest selector, shown above the analytics body. */
+function ScopeToggle({ scope, setScope, t }) {
+  return (
+    <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', margin: '0 0 12px' }}>
+      <div role="tablist" aria-label={t('reports.tabAnalytics')} style={{ display: 'inline-flex', gap: 6 }}>
+        {[['market', t('analytics.scopeMarket')], ['interest', t('analytics.scopeInterest')]].map(([key, label]) => (
+          <button key={key} type="button" role="tab" aria-selected={scope === key}
+            className={`btn btn-sm ${scope === key ? 'btn-primary' : 'btn-outline'}`}
+            onClick={() => setScope(key)}>{label}</button>
+        ))}
+      </div>
+      <span className="cell-sub">{scope === 'interest' ? t('analytics.scopeHintInterest') : t('analytics.scopeHintMarket')}</span>
+    </div>
+  );
+}
+
 function MarketAnalytics() {
   const { t, lang } = useI18n();
-  const data = useAsync(() => api.get('/reports/analytics'), []);
+  const [scope, setScope] = useState('market');
+  const data = useAsync(() => api.get(`/reports/analytics${scope === 'interest' ? '?scope=interest' : ''}`), [scope]);
   const d = data.data;
+  const toggle = <ScopeToggle scope={scope} setScope={setScope} t={t} />;
 
-  if (data.loading && !d) return <Loading label={t('common.loading')} />;
-  if (data.error) return <ErrorNote error={data.error} onRetry={data.reload} retryLabel={t('common.retry')} />;
-  if (!d) return null;
+  if (data.loading && !d) return <>{toggle}<Loading label={t('common.loading')} /></>;
+  if (data.error) return <>{toggle}<ErrorNote error={data.error} onRetry={data.reload} retryLabel={t('common.retry')} /></>;
+  if (!d) return toggle;
+
+  // Interest scope, but this subscriber has told us nothing to narrow by yet.
+  if (scope === 'interest' && d.hasInterest === false) {
+    return (
+      <>
+        {toggle}
+        <Card>
+          <Empty title={t('analytics.noInterestTitle')}>
+            <p style={{ margin: '0 0 12px' }}>{t('analytics.noInterestHint')}</p>
+            <Link className="btn btn-primary btn-sm" to="/app/alerts">{t('analytics.setAlerts')}</Link>
+          </Empty>
+        </Card>
+      </>
+    );
+  }
 
   const k = d.kpi;
   const bands = [
@@ -68,8 +102,22 @@ function MarketAnalytics() {
     ['undisclosed', d.valueBands.undisclosed],
   ].map(([key, count]) => ({ name: t(`analytics.band_${key}`), count, key }));
 
+  // One line describing what an interest-scoped view is based on.
+  let basis = null;
+  if (scope === 'interest' && d.interest) {
+    const nk = d.interest.keywords?.length ?? 0;
+    const ns = d.interest.stateIds?.length ?? 0;
+    const kw = t('analytics.interestKeywordsN', { n: nk });
+    const st = ns ? t('analytics.interestStatesN', { n: ns }) : t('analytics.interestAllStates');
+    basis = nk && ns ? t('analytics.interestBasis', { keywords: kw, states: st })
+      : nk ? t('analytics.interestBasisKeywordsOnly', { keywords: kw })
+        : t('analytics.interestBasisStatesOnly', { states: st });
+  }
+
   return (
     <>
+      {toggle}
+      {basis && <p className="note note-info" style={{ margin: '0 0 12px' }}>{basis}</p>}
       {k.dataAsOf && <p className="cell-sub" style={{ margin: '0 0 12px' }}>{t('analytics.dataAsOf', { date: formatDate(k.dataAsOf, lang) })}</p>}
 
       {/* Headline KPIs */}
