@@ -25,6 +25,7 @@ import { normalizeCorrigendum, normalizeCpppAward, normalizeCpppTender } from '.
 import { portalById, portalClientOptions, sweepPortals } from '../services/ingestion/sources/cppp/portals.js';
 import { GEM_BASE_URL, createGemClient } from '../services/ingestion/sources/gem/gem.js';
 import { normalizeGemTender } from '../services/ingestion/sources/gem/normalize.js';
+import { refreshGemAwardActivity } from '../services/gemAwardActivity.js';
 import { createNprocureClient } from '../services/ingestion/sources/nprocure/nprocure.js';
 import { createBiharClient } from '../services/ingestion/sources/bihar/bihar.js';
 import { createVupadhiClient } from '../services/ingestion/sources/vupadhi/vupadhi.js';
@@ -63,6 +64,8 @@ export function createJobs(db, deps = {}) {
     prune = config.prune,
     gem = config.gem,
     makeGemClient = createGemClient,
+    // Compute + cache the GeM award-activity snapshot (tests inject a fake).
+    refreshGemActivity = refreshGemAwardActivity,
     // PDF enrichment step of the GeM job (tests inject a fake).
     enrichGem = (opts) => runEnrichment(db, opts),
     // Build a crawler client for one portal. Most portals are GePNIC; some run
@@ -254,6 +257,32 @@ export function createJobs(db, deps = {}) {
           cycleComplete: sweep.cycleComplete, stoppedBy: sweep.stoppedBy, cursor: sweep.cursor,
           enrichment,
           activity: r.inserted + r.updated + (enrichment?.filled ?? 0),
+        };
+      },
+    },
+
+    'gem-award-activity': {
+      label: 'GeM award-activity snapshot',
+      description: 'Counts awarded bids/RAs on GeM (bidplus.gem.gov.in) — overall, per tracked market category, and in a recent closing window — for the Reports & Analytics market signal. The listing shows WHICH bids were awarded login-free, but not the winner or the value (that view is gated), so this stores counts only, nothing per-bid. OFF by default.',
+      enabled: Boolean(gem.enabled && gem.awardActivity?.enabled),
+      // Recover a missed run after a cold start (see scheduler catch-up).
+      catchUp: true,
+      intervalMinutes: gem.awardActivity?.intervalMinutes ?? 1440,
+      cron: (gem.awardActivity?.intervalMinutes ?? 1440) >= 60 ? `0 */${Math.max(1, Math.round((gem.awardActivity?.intervalMinutes ?? 1440) / 60))} * * *` : `*/${gem.awardActivity?.intervalMinutes ?? 1440} * * * *`,
+      timezone: 'Asia/Kolkata',
+      async run() {
+        const portal = portalById(GEM_PROVIDER_ID);
+        const snap = await refreshGemActivity({ baseUrl: portal?.baseUrl ?? GEM_BASE_URL, crawler, gem });
+        const withRecent = snap.categories.filter((c) => (c.awardedRecent ?? 0) > 0).length;
+        return {
+          awardedTotal: snap.awardedTotal,
+          recentAwarded: snap.recentAwarded,
+          ongoingTotal: snap.ongoingTotal,
+          categories: snap.categories.length,
+          categoriesWithRecent: withRecent,
+          recentDays: snap.recentDays,
+          sessions: snap.sessions,
+          activity: snap.categories.length,
         };
       },
     },

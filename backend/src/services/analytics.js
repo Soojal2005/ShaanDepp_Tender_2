@@ -22,6 +22,7 @@
  * is per-subscriber and has its own small cache (see getInterestOverview).
  */
 
+import { getGemAwardActivitySnapshot } from './gemAwardActivity.js';
 import { hasKeywordIndex, interestWhere, loadUserInterest } from './userInterest.js';
 
 const OPEN = (a) => `(${a}.status = 'Open' AND (${a}.submission_deadline IS NULL OR ${a}.submission_deadline > now()))`;
@@ -214,6 +215,11 @@ export async function marketOverview(q, { interest = null, keywordIndex = false 
       latestAward: awards.latest_award,
       topWinners: topWinners.map((r) => ({ name: r.name, wins: r.wins, wonValue: num(r.won_value) })),
     },
+    // GeM award-activity market signal — counts of awarded bids/RAs on GeM's
+    // login-free listing (no winner/value; that view is gated). null when the
+    // feature is off or the snapshot has not been computed yet (see
+    // gemAwardActivity.js). Whole-market context, so it rides both scopes.
+    gemAwardActivity: getGemAwardActivitySnapshot(),
   };
 }
 

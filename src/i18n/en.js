@@ -408,6 +408,12 @@ export default {
     resEmptyHint: 'Award results are being added from the portals. Once available they appear here and under Tender Results — with winners, rates and savings.',
     resTotal: 'Results recorded', resAwarded: 'Total awarded', resSavings: 'Median L1 vs estimate',
     colFirm: 'Firm', colWins: 'Wins', colWon: 'Value won',
+    gemTitle: 'GeM award activity',
+    gemSub: 'Awarded bids on the Government e-Marketplace by category, closing in the last {days} days. Counts only — on GeM the winner and value are not public. As of {date}.',
+    gemRecentLabel: 'Awarded (last {days} days)', gemAllTimeLabel: 'Awarded (all-time)',
+    gemOverall: '{recent} GeM bids awarded in the last {days} days · {total} all-time',
+    gemColCategory: 'Category', gemColRecent: 'Recent', gemColAllTime: 'All-time',
+    gemEmpty: 'No GeM award activity has been recorded yet.',
     empty: 'No data for this view yet',
   },
 

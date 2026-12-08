@@ -689,9 +689,56 @@ Nothing on the **read/display** side changed: the Results page, `/results` API, 
 
 **Why it ships OFF.** The exact AOC page path, table id and column wording differ across the ~45 GePNIC deployments and **could not be verified against a live portal** at author time (eprocure.gov.in / etenders.gov.in were in emergency maintenance — every URL returned a 447-char maintenance notice). The parser is header-text driven and tolerant of ordering/wording, and the page path/link text/table id are **configurable** (`CRAWLER_CPPP_AOC_PATH`, `CRAWLER_CPPP_AOC_LINK`, `CRAWLER_CPPP_AOC_TABLE_SELECTOR`), so the verification pass tunes values — no code change expected.
 
-### Live-verification pass (do this once the portal is back up)
-1. Open a GePNIC portal (e.g. `https://eprocure.gov.in/eprocure/app`) and find the **public** page that lists *awarded* tenders (look for "Award of Contract" / "AOC" / "Tender Status"). Confirm it lists rows **without a captcha**.
-   - If the AOC list (or its detail) is **only** reachable behind a verification code, STOP — this source is not usable under our no-captcha guardrail; stay on the Tenderbook feed / Excel upload for results.
-2. Note its URL path and set `CRAWLER_CPPP_AOC_PATH` (and, if it opens on a menu, `CRAWLER_CPPP_AOC_LINK`); note the results table's `id` and set `CRAWLER_CPPP_AOC_TABLE_SELECTOR`.
-3. Dry-run one portal: `runJob(db, jobs, 'crawl-gepnic-results', { args: { only: 'cppp' } })` (admin "run now"). Check `ingestion_runs` for that provider: `health.source.aoc` (rows/captcha/note), `inserted`, `warnings`.
-4. If rows land correctly, set **`CRAWLER_RESULTS_ENABLED=on`** (with `CRAWLER_ENABLED=on`) to schedule the sweep. First watch one or two runs before leaving it on for all portals.
+### Live-verification pass — OUTCOME (8 Dec 2026)
+
+Verified with Playwright against `eprocure.gov.in`, `etenders.gov.in` and four state portals. **GePNIC has migrated to NextGen** — the AOC view is now a captcha-gated Angular SPA search. The crawler detects this and reports it honestly (`health.aoc.nextgen` / `captcha`). **This source is not usable** under the no-captcha guardrail; `crawl-gepnic-results` stays OFF.
+
+**Decision:** rely on the **Tenderbook vendor feed** (Option 1) + **Excel upload** for true AOC results. See the Tenderbook section below.
+
+---
+
+## Tenderbook results path — production-ready (8 Dec 2026)
+
+The Tenderbook vendor feed already ingests both tenders and results in the same scheduled `ingest` job (`kind:'results'` → `getTenderResults` → `normalizeTenderbookResult` → `upsertAward`). The normalizer extracts winner name, awarded value, L1/L2 bidders, technical qualification status — everything the Results page and rate analysis need.
+
+**To enable on the server** (`.env.production`):
+
+| Variable | Value | Notes |
+|---|---|---|
+| `TENDERBOOK_SYNC` | `on` | Required to start the feed |
+| `TENDERBOOK_API_KEY` | `<renewed key>` | The previous key expired 2026-10-25; must be renewed with the vendor |
+| `TENDERBOOK_API_URL` | production URL | Defaults to `https://dev-api.tenderbook.in` — **set the production endpoint** |
+| `TENDERBOOK_KEY_VALID_TILL` | `YYYY-MM-DD` | Optional; triggers an email alert when expiry nears |
+
+No code change needed. Results land in `historical_awards` automatically and appear on the Results page.
+
+---
+
+## GeM award-activity market signal — SHIPPED, OFF by default (8 Dec 2026)
+
+**Goal:** surface GeM's publicly visible awarded-bid counts as a market signal on the Reports & Analytics dashboard, since the actual winner/value data is login-gated (verified live 8 Dec 2026: result view endpoints 302-bounce to `gem.gov.in` login or serve an F5 image CAPTCHA).
+
+**What it does:** queries GeM's `/all-bids-data` with the `bid_awarded` filter to count awarded bids — all-time, recent (configurable window, default 90 days), and per market category (using the `MARKET_CATEGORIES` seed terms). No winner names, no contract values — counts only. Cached in-process (no DB migration needed).
+
+| Change | File | Status |
+|---|---|---|
+| Count logic + GeM session reuse | [sources/gem/awardActivity.js](../backend/src/services/ingestion/sources/gem/awardActivity.js) | ✅ |
+| In-process cache + refresh service | [services/gemAwardActivity.js](../backend/src/services/gemAwardActivity.js) | ✅ |
+| Config env vars (`GEM_AWARD_ACTIVITY`, `_INTERVAL_MINUTES`, `_RECENT_DAYS`, `_MAX_CATEGORIES`) | [config.js](../backend/src/config.js) | ✅ |
+| Job `gem-award-activity` (daily, off by default) | [jobs/definitions.js](../backend/src/jobs/definitions.js) | ✅ |
+| Analytics payload (`gemAwardActivity` on `marketOverview()`) | [services/analytics.js](../backend/src/services/analytics.js) | ✅ |
+| Reports dashboard card (top-12 categories, recent + all-time) | [Reports.jsx](../src/pages/portal/Reports.jsx) | ✅ |
+| i18n keys (en + hi) | [en.js](../src/i18n/en.js), [hi.js](../src/i18n/hi.js) | ✅ |
+| Tests (8/8: payload, fetch, cache) | [gem.awardActivity.test.js](../backend/test/gem.awardActivity.test.js) | ✅ |
+
+**To enable on the server:**
+
+```env
+GEM_AWARD_ACTIVITY=on          # requires GEM_ENABLED=on too
+# Optional tuning:
+# GEM_AWARD_ACTIVITY_INTERVAL_MINUTES=1440   (default: daily)
+# GEM_AWARD_ACTIVITY_RECENT_DAYS=90          (default: 90-day window)
+# GEM_AWARD_ACTIVITY_MAX_CATEGORIES=46       (default: all market categories)
+```
+
+**Design:** no DB migration (shared prod risk); in-process cache (lost on restart, rebuilt on next job tick); off by default; the card only renders when data exists.

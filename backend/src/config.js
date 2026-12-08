@@ -195,6 +195,16 @@ const schema = z.object({
   // days. Raise it once a cycle has been watched on real hardware.
   GEM_ENRICH_MAX_DOCS: z.coerce.number().int().min(0).max(1000).default(250),
 
+  // GeM award-activity snapshot — the Reports & Analytics "market signal". GeM's
+  // login-free listing exposes which bids/RAs were AWARDED (not the winner or the
+  // value — that view is gated), so this counts awarded bids/RAs overall and per
+  // tracked market category, plus a recent-closing-window count. Counts only,
+  // nothing stored per-bid. OFF by default; runs as its own job when on.
+  GEM_AWARD_ACTIVITY: bool,
+  GEM_AWARD_ACTIVITY_INTERVAL_MINUTES: z.coerce.number().int().min(60).default(1440),
+  GEM_AWARD_ACTIVITY_RECENT_DAYS: z.coerce.number().int().min(7).max(365).default(90),
+  GEM_AWARD_ACTIVITY_MAX_CATEGORIES: z.coerce.number().int().min(1).max(200).default(46),
+
   // On-demand GePNIC document download. A warm, anonymous Playwright context per
   // portal is kept alive and lends pooled pages to re-walk the live listing and
   // stream a tender's PDF when a user asks — nothing is stored. Only works for
@@ -429,6 +439,12 @@ function load(env) {
       maxPages: c.GEM_MAX_PAGES,
       requestDelayMs: c.GEM_REQUEST_DELAY_MS,
       enrichMaxDocs: c.GEM_ENRICH_MAX_DOCS,
+      awardActivity: Object.freeze({
+        enabled: c.GEM_AWARD_ACTIVITY,
+        intervalMinutes: c.GEM_AWARD_ACTIVITY_INTERVAL_MINUTES,
+        recentDays: c.GEM_AWARD_ACTIVITY_RECENT_DAYS,
+        maxCategories: c.GEM_AWARD_ACTIVITY_MAX_CATEGORIES,
+      }),
     }),
     gepnic: Object.freeze({
       enabled: c.GEPNIC_SESSION_ENABLED,

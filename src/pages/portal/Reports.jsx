@@ -239,6 +239,44 @@ function MarketAnalytics() {
           </div>
         )}
       </Card>
+
+      {/* GeM award activity — a login-free market signal: counts of awarded GeM
+          bids by category. On GeM the winner and value are not public, so this
+          shows counts only. Rendered only when the snapshot has been computed. */}
+      {d.gemAwardActivity && (
+        <Card title={t('analytics.gemTitle')} flush actions={<Badge tone="green">GeM</Badge>}>
+          <p className="cell-sub" style={{ padding: '2px 20px 0' }}>
+            {t('analytics.gemSub', { days: d.gemAwardActivity.recentDays, date: formatDate(d.gemAwardActivity.fetchedAt, lang) })}
+          </p>
+          {d.gemAwardActivity.categories.length === 0 ? (
+            <Empty title={t('analytics.gemEmpty')} />
+          ) : (
+            <div style={{ padding: '10px 20px 20px' }}>
+              <p className="note note-info" style={{ margin: '0 0 12px' }}>
+                {t('analytics.gemOverall', {
+                  recent: formatNumber(d.gemAwardActivity.recentAwarded ?? 0, lang),
+                  total: formatNumber(d.gemAwardActivity.awardedTotal ?? 0, lang),
+                  days: d.gemAwardActivity.recentDays,
+                })}
+              </p>
+              <div className="table-wrap"><table className="table">
+                <thead><tr>
+                  <th>{t('analytics.gemColCategory')}</th>
+                  <th className="num">{t('analytics.gemColRecent')}</th>
+                  <th className="num">{t('analytics.gemColAllTime')}</th>
+                </tr></thead>
+                <tbody>{d.gemAwardActivity.categories.slice(0, 12).map((cat) => (
+                  <tr key={cat.key}>
+                    <td className="cell-title">{cat.label}</td>
+                    <td className="num">{cat.awardedRecent == null ? '-' : formatNumber(cat.awardedRecent, lang)}</td>
+                    <td className="num">{cat.awardedTotal == null ? '-' : formatNumber(cat.awardedTotal, lang)}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            </div>
+          )}
+        </Card>
+      )}
     </>
   );
 }

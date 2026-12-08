@@ -409,6 +409,12 @@ export default {
     resEmptyHint: 'पोर्टलों से परिणाम जोड़े जा रहे हैं। उपलब्ध होते ही वे यहाँ और टेंडर परिणाम में — विजेता, दर और बचत के साथ — दिखेंगे।',
     resTotal: 'दर्ज परिणाम', resAwarded: 'कुल आवंटित', resSavings: 'L1 बनाम अनुमान (माध्यिका)',
     colFirm: 'फर्म', colWins: 'जीत', colWon: 'जीता मूल्य',
+    gemTitle: 'GeM आवंटन गतिविधि',
+    gemSub: 'श्रेणी के अनुसार GeM पर आवंटित बोलियाँ, जो पिछले {days} दिनों में बंद हुईं। केवल संख्या — GeM पर विजेता और मूल्य सार्वजनिक नहीं हैं। {date} तक।',
+    gemRecentLabel: 'आवंटित (पिछले {days} दिन)', gemAllTimeLabel: 'आवंटित (कुल)',
+    gemOverall: 'पिछले {days} दिनों में {recent} GeM बोलियाँ आवंटित · कुल {total}',
+    gemColCategory: 'श्रेणी', gemColRecent: 'हाल में', gemColAllTime: 'कुल',
+    gemEmpty: 'अभी कोई GeM आवंटन गतिविधि दर्ज नहीं हुई।',
     empty: 'इस दृश्य के लिए अभी डेटा नहीं',
   },
 
