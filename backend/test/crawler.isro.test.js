@@ -54,7 +54,9 @@ describe('ISRO eProc listing parsing', () => {
     assert.equal(a.detailUrl, 'https://eproc.isro.gov.in/homeTenderView?tenderId=LE202600064601');
   });
 
-  it('feeds through the shared normaliser with department, deadline and open status', () => {
+  it('feeds through the shared normaliser with department, deadline and open status', (t) => {
+    // Freeze "now" before the fixture deadline so status is stable (BUG-REPORT #10).
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-01T00:00:00.000Z') });
     const rows = parseIsroListing(HTML, { baseUrl: 'https://eproc.isro.gov.in' });
     const { record, problems } = normalizeCpppTender(rows[0]);
     assert.deepEqual(problems, []);

@@ -86,7 +86,13 @@ export async function listCases(q, filters = {}) {
   if (filters.outcome) where.push(`c.outcome = ${add(filters.outcome)}`);
   if (filters.text) {
     const like = add(`%${filters.text.replace(/[\\%_]/g, '\\$&')}%`);
-    where.push(`(c.tender_title ILIKE ${like} OR c.client_name ILIKE ${like} OR c.tender_ref ILIKE ${like})`);
+    // Match the case title, client, the tender reference, AND the case's own
+    // reference (CASE-00045, the only id staff ever see — see caseRef). Without
+    // the last clause a search for the case number returned nothing (BUG-REPORT
+    // #11). lpad mirrors caseRef's 5-digit zero padding, so "CASE-00045" or the
+    // bare number both match.
+    where.push(`(c.tender_title ILIKE ${like} OR c.client_name ILIKE ${like} OR c.tender_ref ILIKE ${like}
+      OR ('CASE-' || lpad(c.id::text, 5, '0')) ILIKE ${like})`);
   }
   const rows = await q.many(
     `SELECT ${SUMMARY_COLUMNS} FROM submission_cases c ${where.length ? `WHERE ${where.join(' AND ')}` : ''}

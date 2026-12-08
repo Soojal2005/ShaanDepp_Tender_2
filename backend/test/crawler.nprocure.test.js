@@ -22,7 +22,9 @@ describe('nProcure (Gujarat) row parsing', () => {
     assert.equal(dto.state, 'Gujarat');
   });
 
-  it('feeds through the shared normaliser with value and deadline populated', () => {
+  it('feeds through the shared normaliser with value and deadline populated', (t) => {
+    // Freeze "now" before the fixture deadline so status is stable (BUG-REPORT #10).
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-01T00:00:00.000Z') });
     const { record, problems } = normalizeCpppTender(parseNprocureRow(ROW));
     assert.deepEqual(problems, []);
     assert.equal(record.sourceId, '361219');

@@ -48,7 +48,9 @@ describe('POWERGRID published-tenders parsing', () => {
     assert.equal(a.detailUrl, 'https://apps.powergrid.in/pgciltenders/u/view-published-tender-details.aspx?tid=40a25391-0092-4d70-9d9b-fa727160068a');
   });
 
-  it('feeds through the shared normaliser with deadline, open status and no made-up money', () => {
+  it('feeds through the shared normaliser with deadline, open status and no made-up money', (t) => {
+    // Freeze "now" before the fixture deadline so status is stable (BUG-REPORT #10).
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-01T00:00:00.000Z') });
     const [a] = parsePowergridListing(HTML, { baseUrl: 'https://apps.powergrid.in' });
     const { record, problems } = normalizeCpppTender(a);
     assert.deepEqual(problems, []);

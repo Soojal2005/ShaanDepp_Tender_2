@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { looksLikeCaptcha, parseAocDetail, parseAocListPage } from '../src/services/ingestion/sources/cppp/aoc.js';
+import { looksLikeCaptcha, looksLikeNextGenShell, parseAocDetail, parseAocListPage } from '../src/services/ingestion/sources/cppp/aoc.js';
 import { normalizeCpppAward } from '../src/services/ingestion/sources/cppp/normalize.js';
 import { runIngestion } from '../src/services/ingestion/runner.js';
 import { seedCrawlerProviders } from '../src/db/seed.js';
@@ -122,6 +122,29 @@ describe('captcha detection', () => {
   it('does not flag a normal AOC listing or detail page', () => {
     assert.equal(looksLikeCaptcha(AOC_LIST_HTML), false);
     assert.equal(looksLikeCaptcha(AOC_DETAIL_HTML), false);
+  });
+});
+
+// A trimmed NextGen GePNIC (Angular SPA) home shell: the real markers the
+// browser client keys on, verified live 08 Dec 2026.
+const NEXTGEN_SHELL_HTML = `
+<html><head><title>eProcurement System Government of India</title></head><body>
+<script>
+  var warName = "nggepnic_home_service/";
+  function gotoPageTop(pageUrl){ window.location.href = '/' + '#' + pageUrl; }
+</script>
+<button>Results of Tenders</button>
+</body></html>`;
+
+describe('NextGen GePNIC detection', () => {
+  it('flags the NextGen SPA shell', () => {
+    assert.equal(looksLikeNextGenShell(NEXTGEN_SHELL_HTML), true);
+  });
+  it('does not flag a legacy Tapestry AOC listing/detail or empty input', () => {
+    assert.equal(looksLikeNextGenShell(AOC_LIST_HTML), false);
+    assert.equal(looksLikeNextGenShell(AOC_DETAIL_HTML), false);
+    assert.equal(looksLikeNextGenShell(''), false);
+    assert.equal(looksLikeNextGenShell(null), false);
   });
 });
 

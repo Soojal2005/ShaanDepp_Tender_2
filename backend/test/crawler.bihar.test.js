@@ -70,7 +70,9 @@ describe('Bihar tender parsing', () => {
     assert.equal(dto.closingDate, '20-Dec-2026 06:00 PM');
   });
 
-  it('feeds through the shared normaliser with value and deadline', () => {
+  it('feeds through the shared normaliser with value and deadline', (t) => {
+    // Freeze "now" before the fixture deadline so status is stable (BUG-REPORT #10).
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-01T00:00:00.000Z') });
     const dto = parseBiharTender(RAW_TENDER);
     const { record, problems } = normalizeCpppTender(dto);
     assert.deepEqual(problems, []);
@@ -96,7 +98,8 @@ describe('Bihar tender parsing', () => {
     assert.equal(dto.publishedDate, '15-11-2026 17:00:00');
   });
 
-  it('epoch dates survive the normaliser round-trip', () => {
+  it('epoch dates survive the normaliser round-trip', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-01T00:00:00.000Z') });
     const epochMs = Date.UTC(2026, 10, 15, 11, 30, 0);
     const dto = parseBiharTender({ ...RAW_TENDER, currentbidEndDate: epochMs });
     const { record } = normalizeCpppTender(dto);

@@ -206,7 +206,10 @@ describe('CPPP normalisation', () => {
     documents: [{ name: 'NIT.pdf', url: 'https://eprocure.gov.in/epublish/app?download=NIT.pdf' }],
   });
 
-  it('maps a scraped tender onto the shared record shape', () => {
+  it('maps a scraped tender onto the shared record shape', (t) => {
+    // Freeze "now" before the fixture deadline so the derived status is stable
+    // no matter when the suite runs (BUG-REPORT #10).
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-01T00:00:00.000Z') });
     const { record, problems } = normalizeCpppTender(merged());
     assert.deepEqual(problems, []);
     assert.equal(record.sourceId, '2026_PWD_123456_1');
@@ -215,6 +218,9 @@ describe('CPPP normalisation', () => {
     assert.equal(record.estimatedValue, 12_500_000);
     assert.equal(record.emdAmount, 250_000);
     assert.equal(record.emdStatus, 'present');
+    // The portal's "Tender Category" (Works) is what the tender-type filter
+    // targets, not the "Open Tender" bidding mode (BUG-REPORT #1).
+    assert.equal(record.tenderType, 'Works');
     assert.equal(record.status, 'Open');
     assert.equal(record.hasDocuments, true);
     assert.equal(record.submissionDeadline.toISOString(), '2026-11-15T09:30:00.000Z');

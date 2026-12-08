@@ -50,7 +50,9 @@ describe('CPWD All-Tenders row parsing', () => {
     assert.equal(a.detailUrl, 'https://etender.cpwd.gov.in/tenderAwardedDetails.html');
   });
 
-  it('feeds through the shared normaliser with value, EMD and deadline populated', () => {
+  it('feeds through the shared normaliser with value, EMD and deadline populated', (t) => {
+    // Freeze "now" before the fixture deadline so status is stable (BUG-REPORT #10).
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-01T00:00:00.000Z') });
     const [a] = parseCpwdRows(HTML, { baseUrl: 'https://etender.cpwd.gov.in' });
     const { record, problems } = normalizeCpppTender(a);
     assert.deepEqual(problems, []);

@@ -29,13 +29,13 @@ npm run dev              # API on :4000, website on :5173
 
 Open http://localhost:5173. With `SEED_DEMO=on` (the default in `.env.example`) these accounts exist, all with password `Demo-Pass-2026`:
 
+The platform has two roles: **subscriber** (a client login — any of them can manage the account's seats) and **platform_admin** (a Shan-Deep staff login, with full access). The earlier five-role model was collapsed in migration `030_two_role_model.sql`.
+
 | Email | Role |
 |---|---|
-| `owner@demo.test` | Client account admin |
-| `subscriber@demo.test` | Client subscriber |
-| `admin@demo.test` | Platform admin |
-| `manager@demo.test` | Case manager |
-| `analyst@demo.test` | Analyst |
+| `owner@demo.test` | Subscriber (client, manages seats) |
+| `subscriber@demo.test` | Subscriber (client) |
+| `admin@demo.test` | Platform admin (Shan-Deep staff) |
 
 Automatic demo seeding is **refused in production**. Managed Supabase deployments can opt in to the narrowly scoped demo-role account seed described in [the managed database guide](docs/PRISMA_DEPLOYMENT.md).
 

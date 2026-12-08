@@ -40,7 +40,7 @@ In scope: modules A to G of the proposal, the staff administration needed to run
 Section 2 describes the system and its users. Section 3 lists functional requirements by module. Sections 4 to 6 give interfaces, data and non-functional requirements. Section 7 gives constraints and assumptions; section 8 records decisions; section 9 traces requirements to tests.
 
 ### 1.5 Out of scope
-- Scraping CPPP, GeM or state e-procurement portals (data comes only from the licensed feed and Excel uploads).
+- ~~Scraping CPPP, GeM or state e-procurement portals~~ — **now in scope.** Public government portals (CPPP/GePNIC, GeM, and several state and PSU portals) are crawled and are now the main data source; the licensed Tenderbook feed and Excel uploads remain supported. See [CRAWLER_COVERAGE_PLAN.md](CRAWLER_COVERAGE_PLAN.md) and the crawler adapters under `backend/src/services/ingestion/sources/`.
 - WhatsApp or SMS alerts (the website has a plain WhatsApp link and a call link only).
 - GeM API integration and automated bidding.
 - ~~Payment collection or subscription billing~~ — **now in scope.** Customers request a

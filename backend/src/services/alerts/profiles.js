@@ -184,7 +184,7 @@ export async function deleteProfile(q, actor, orgId, profileId) {
  * room, so approval never fails because of it. The subscriber can refine or
  * delete the profile on the Alert Profiles page afterwards.
  */
-export async function seedSubscriberProfile(q, actor, { orgId, userId, userEmail, industry, keywords, name, state, city }) {
+export async function seedSubscriberProfile(q, actor, { orgId, userId, userEmail, industry, keywords, name, state }) {
   const kw = matchingKeywords({ keywords, industry });
   if (!kw.length) return null; // Nothing specific to match on: a blank profile would match everything.
   const org = await q.maybeOne(
@@ -194,22 +194,19 @@ export async function seedSubscriberProfile(q, actor, { orgId, userId, userEmail
   const { n } = await q.one('SELECT count(*)::int AS n FROM alert_profiles WHERE organization_id = $1', [orgId]);
   if (n >= org.max_profiles) return null;
 
-  // Narrow the starter profile to the state (and city) the subscriber registered
-  // with, so their first emails are already local. Names are resolved to master
-  // ids exactly as ingestion does; an unknown city is created under its state.
-  // A name we cannot resolve is simply left out rather than guessed.
+  // Narrow the starter profile to the STATE the subscriber registered with, so
+  // their first emails are already regional. We deliberately do NOT seed their
+  // city: the alert form has no city control (see src/pages/portal/Alerts.jsx),
+  // so a seeded city filter is invisible and cannot be removed, and it narrows
+  // the first emails to near-zero (BUG-REPORT #3). State is the right default
+  // breadth. The state name is resolved to its master id exactly as ingestion
+  // does; a name we cannot resolve is left out rather than guessed.
   let stateIds = [];
-  let cityIds = [];
+  const cityIds = [];
   if (state) {
     const index = await loadMasterIndex(q);
     const st = index.state(state);
-    if (st) {
-      stateIds = [st.id];
-      if (city) {
-        const c = await index.city(q, st.id, city);
-        if (c) cityIds = [c.id];
-      }
-    }
+    if (st) stateIds = [st.id];
   }
 
   const profileName = (name || (industry && industry !== 'Other' ? `${industry} tenders` : 'My tenders')).slice(0, 150);

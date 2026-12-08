@@ -19,7 +19,7 @@ import { config } from '../../../../config.js';
 import { log } from '../../../../log.js';
 import { SourceError } from '../../tenderbook.js';
 import { applyTenderDetail, parseCorrigendumList, parseListPage } from './cppp.js';
-import { looksLikeCaptcha, parseAocDetail, parseAocListPage } from './aoc.js';
+import { looksLikeCaptcha, looksLikeNextGenShell, parseAocDetail, parseAocListPage } from './aoc.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -58,7 +58,7 @@ export function createCpppBrowserClient(opts = {}) {
     // they could not be verified against a live portal at author time; see
     // aoc.js. The job that calls results() is OFF until that verification pass.
     aocPath = config.crawler?.cppp?.aocPath ?? '/eprocure/app?page=WebTenderStatusLists&service=page',
-    aocLinkText = config.crawler?.cppp?.aocLink ?? 'Award of Contract',
+    aocLinkText = config.crawler?.cppp?.aocLink ?? 'Results of Tenders',
     aocTableSelector = config.crawler?.cppp?.aocTableSelector ?? tableSelector,
     resultsMaxPages = config.crawler?.results?.maxPages ?? 20,
     resultsFetchDetails = config.crawler?.results?.fetchDetails ?? true,
@@ -193,6 +193,13 @@ export function createCpppBrowserClient(opts = {}) {
         // table means the flow or layout moved and someone should look.
         const headerOnly = await pg.$eval(tableSelector, (t) => t.querySelectorAll('tr').length > 0).catch(() => false);
         if (!headerOnly) {
+          // Tell a migrated portal apart from a genuine layout change. The NIC
+          // portals have moved to NextGen GePNIC (an SPA), which replaced the
+          // captcha-free "Tenders by Closing Date" listing with a captcha-gated
+          // search — so this browser flow can no longer read it. Say so plainly.
+          if (looksLikeNextGenShell(await pg.content())) {
+            throw new SourceError('Portal migrated to NextGen GePNIC (SPA): the captcha-free "Tenders by Closing Date" listing no longer exists — tenders are now behind a captcha-gated search, which this crawler does not solve.');
+          }
           throw new SourceError('GePNIC listing rendered no tender rows. The portal flow or layout may have changed.');
         }
         log.info('gepnic listing empty for this closing window', { baseUrl });
@@ -265,7 +272,7 @@ export function createCpppBrowserClient(opts = {}) {
    */
   async function results({ page = 0 } = {}) {
     if (page > 0) return { content: [], totalElements: 0, totalPages: 1, page };
-    aocReport = { rows: 0, detailsFetched: 0, captcha: false, note: null };
+    aocReport = { rows: 0, detailsFetched: 0, captcha: false, nextgen: false, note: null };
 
     const browser = await getBrowser();
     try {
@@ -277,18 +284,33 @@ export function createCpppBrowserClient(opts = {}) {
         await pg.waitForLoadState('domcontentloaded', { timeout: timeoutMs }).catch(() => {});
         await pg.waitForTimeout(2500);
       };
-      await pg.goto(aocUrl, { waitUntil: 'commit', timeout: timeoutMs }).catch(() => {});
-      await settle();
 
-      // If the portal sends us to a menu/home instead of the AOC list, follow
-      // the AOC link by its visible text.
+      // Load the portal home first. On legacy Tapestry portals this establishes
+      // the server session the AOC page needs and carries the "Results of
+      // Tenders" menu link; on the modern portals it is the NextGen GePNIC SPA
+      // shell, which tells us straight away that there is no captcha-free AOC
+      // listing to read (NextGen gates results behind a verification code).
+      await pg.goto(new URL(startPath, baseUrl).toString(), { waitUntil: 'commit', timeout: timeoutMs }).catch(() => {});
+      await settle();
+      if (looksLikeNextGenShell(await pg.content())) {
+        aocReport.nextgen = true;
+        aocReport.captcha = true;
+        aocReport.note = 'Portal runs NextGen GePNIC: its public "Results of Tenders" (Award of Contract) view is a captcha-gated search, so there is no captcha-free listing to read. Skipped — we never solve captchas.';
+        log.info('gepnic AOC is NextGen / captcha-gated; skipping', { baseUrl });
+        return { content: [], totalElements: 0, totalPages: 1, page: 0 };
+      }
+
+      // Legacy Tapestry: follow the AOC menu link ("Results of Tenders") by its
+      // visible text, falling back to the configured deep link.
       const hasRows = async () => pg.$eval(aocTableSelector, (t) => t.querySelectorAll('tr').length > 1).catch(() => false);
+      const link = pg.getByRole('link', { name: new RegExp(aocLinkText, 'i') }).first();
+      if (await link.count().catch(() => 0)) {
+        await link.click({ timeout: timeoutMs }).catch(() => {});
+        await settle();
+      }
       if (!(await hasRows())) {
-        const link = pg.getByRole('link', { name: new RegExp(aocLinkText, 'i') }).first();
-        if (await link.count().catch(() => 0)) {
-          await link.click({ timeout: timeoutMs }).catch(() => {});
-          await settle();
-        }
+        await pg.goto(aocUrl, { waitUntil: 'commit', timeout: timeoutMs }).catch(() => {});
+        await settle();
       }
 
       // Captcha gate: never solved. Back off and report it.

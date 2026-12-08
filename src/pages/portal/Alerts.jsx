@@ -167,7 +167,7 @@ function ProfileCard({ profile: p, masters, onEdit, onChanged }) {
     ...p.keywords.map((k) => ['blue', k]), ...p.excludeKeywords.map((k) => ['red', `− ${k}`]),
     ...names(masters.categories, p.categoryIds).map((n) => ['purple', n]), ...names(masters.departments, p.departmentIds).map((n) => ['slate', n]),
     ...names(masters.states, p.stateIds).map((n) => ['green', n]), ...p.tenderTypes.map((n) => ['amber', n]),
-    ...(p.valueMin !== null || p.valueMax !== null ? [['slate', `₹ ${p.valueMin !== null ? formatInr(p.valueMin) : '0'} – ${p.valueMax !== null ? formatInr(p.valueMax) : '∞'}`]] : []),
+    ...(p.valueMin !== null || p.valueMax !== null ? [['slate', `${p.valueMin !== null ? formatInr(p.valueMin) : '₹ 0'} – ${p.valueMax !== null ? formatInr(p.valueMax) : '∞'}`]] : []),
   ];
   const freq = { daily: t('alerts.daily'), alternate_day: t('alerts.alternate'), weekly: `${t('alerts.weekly')} · ${t('alerts.days')[p.weeklyDay]}` }[p.frequency];
 

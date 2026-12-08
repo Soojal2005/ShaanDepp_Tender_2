@@ -38,7 +38,9 @@ describe('HPCL public-tenders parsing', () => {
     assert.ok(a.workDescription.length > a.title.length, 'the long NIT description is kept, not just the short title');
   });
 
-  it('feeds through the shared normaliser with deadline, open status and no made-up money', () => {
+  it('feeds through the shared normaliser with deadline, open status and no made-up money', (t) => {
+    // Freeze "now" before the fixture deadline so status is stable (BUG-REPORT #10).
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-01T00:00:00.000Z') });
     const [a] = parseHpclListing(HTML, { baseUrl: 'https://etender.hpcl.co.in' });
     const { record, problems } = normalizeCpppTender(a);
     assert.deepEqual(problems, []);

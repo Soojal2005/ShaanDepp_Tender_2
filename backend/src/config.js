@@ -146,11 +146,16 @@ const schema = z.object({
 
   // Award-of-Contract (tender results) crawl. Reads each GePNIC portal's PUBLIC
   // AOC listing — who won and the contract value — into the Results page, the
-  // same place the vendor feed and Excel uploads land. OFF by default: the exact
-  // AOC page path/table wording vary across portals and need one live
-  // verification pass (the central portal was in maintenance at author time).
-  // The crawler never solves a captcha; a captcha-gated AOC view is reported and
-  // skipped, not bypassed.
+  // same place the vendor feed and Excel uploads land.
+  //
+  // OFF by default, and now effectively unavailable by scraping: a live check on
+  // 08 Dec 2026 found the NIC GePNIC portals (central + state) migrated to
+  // "NextGen GePNIC", an Angular SPA whose "Results of Tenders" view is a
+  // CAPTCHA-GATED search — there is no captcha-free AOC listing left to read, and
+  // the crawler never solves a captcha. The browser client detects a NextGen
+  // portal and reports it (health.aoc.nextgen / captcha) instead of failing
+  // silently. The parsers + the settings below are kept for any portal still on
+  // the legacy Tapestry layout and for a future human-in-the-loop session relay.
   CRAWLER_RESULTS_ENABLED: bool,
   CRAWL_RESULTS_INTERVAL_MINUTES: z.coerce.number().int().min(30).default(720),
   CRAWLER_RESULTS_MAX_PAGES: z.coerce.number().int().min(1).max(2000).default(20),
@@ -158,10 +163,14 @@ const schema = z.object({
   // moment a captcha appears. Set off to keep only the listing-level award rows.
   CRAWLER_RESULTS_FETCH_DETAILS: boolDefaultOn,
   CRAWLER_RESULTS_MAX_DETAILS: z.coerce.number().int().min(0).default(60),
-  // Provisional AOC page path / menu-link text / table id (see aoc.js). Tune
-  // these during the live-verification pass rather than editing code.
+  // Legacy-Tapestry AOC page path / menu-link text / table id (see aoc.js). The
+  // per-portal job overrides AOC_PATH from each portal's own app context path
+  // (portalClientOptions), so this default is only a fallback. The menu link on
+  // a real portal is "Results of Tenders" (verified live), not "Award of
+  // Contract". These apply only to a portal still on the legacy layout; NextGen
+  // portals are detected and skipped before the path/link are used.
   CRAWLER_CPPP_AOC_PATH: z.string().default('/eprocure/app?page=WebTenderStatusLists&service=page'),
-  CRAWLER_CPPP_AOC_LINK: z.string().default('Award of Contract'),
+  CRAWLER_CPPP_AOC_LINK: z.string().default('Results of Tenders'),
   CRAWLER_CPPP_AOC_TABLE_SELECTOR: z.string().default('#table'),
 
   // GeM (Government e-Marketplace, bidplus.gem.gov.in) bid crawler. Runs as its

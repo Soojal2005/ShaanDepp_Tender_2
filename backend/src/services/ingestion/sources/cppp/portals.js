@@ -15,6 +15,11 @@
  */
 
 const listQuery = '?page=FrontEndListTendersbyDate&service=page';
+// Legacy-Tapestry AOC (results) deep link, used as a fallback after the
+// "Results of Tenders" menu link. The query is shared across portals; the app
+// context path (/eprocure/app vs /nicgep/app) is the per-portal part, so it must
+// come from the portal's own appPath — not a hard-coded /eprocure/app default.
+const aocQuery = '?page=WebTenderStatusLists&service=page';
 
 /** @type {{id,name,state,type,baseUrl,appPath,enabled,note?}[]} */
 export const GEPNIC_PORTALS = [
@@ -123,6 +128,10 @@ export function portalClientOptions(portal) {
     baseUrl: portal.baseUrl,
     startPath: portal.appPath,
     listPath: `${portal.appPath}${listQuery}`,
+    // AOC (results) deep link built from THIS portal's app path, so the results
+    // crawl hits /nicgep/app on state portals instead of the wrong /eprocure/app.
+    aocPath: `${portal.appPath}${aocQuery}`,
+    aocLinkText: 'Results of Tenders',
     tableSelector: '#table',
     state: portal.state ?? null,
   };

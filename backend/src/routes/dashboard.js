@@ -26,6 +26,69 @@ const TENDER_COLS = `t.id, t.provider_id, t.source_id, t.tender_no, t.title, t.d
   t.prebid_date, t.submission_deadline, t.opening_date, t.status, t.has_boq, t.has_documents, t.source_url,
   EXISTS (SELECT 1 FROM watchlist_items w WHERE w.tender_id = t.id AND w.user_id = $1) AS watchlisted`;
 
+// The market-wide aggregates below (KPI headline numbers, tenders-by-department,
+// tenders-by-state, the six-month trend and the value bands) query only the
+// `tenders` table, which every authenticated user reads in full (RLS policy
+// read_authenticated — it is NOT tenant-scoped). So the result is identical for
+// every user, and recomputing these full-table aggregate scans on every
+// dashboard load, per user, was the bulk of the 40–60s the dashboard took and
+// the cause of its 504s (BUG-REPORT #2). We compute them once and reuse the
+// result for a short window: the first load per window pays the cost, the rest
+// skip these five scans entirely. Staleness is bounded and harmless — these are
+// slow-moving market totals and crawls run on a schedule. Only the global
+// aggregates are cached here; everything personalised to the user (their
+// matches, watchlist flags, interest feed, cases) is still computed per request.
+let globalStatsCache = null; // { at: number, data: {...} }
+
+/**
+ * How long a cached market-aggregate snapshot is reused, in ms. Disabled under
+ * the test runner (evaluated per call, so import order cannot matter) so every
+ * test sees fresh counts; overridable in production with DASHBOARD_STATS_TTL_MS.
+ */
+function globalStatsTtlMs() {
+  if (process.env.NODE_ENV === 'test') return 0;
+  return Number(process.env.DASHBOARD_STATS_TTL_MS) || 120_000;
+}
+
+async function marketAggregates(q) {
+  const ttl = globalStatsTtlMs();
+  if (ttl > 0 && globalStatsCache && Date.now() - globalStatsCache.at < ttl) {
+    return globalStatsCache.data;
+  }
+  const kpi = await q.one(`
+    SELECT count(*) FILTER (WHERE ${OPEN})::int AS open_count,
+           coalesce(sum(t.estimated_value) FILTER (WHERE ${OPEN}), 0) AS open_value,
+           count(*) FILTER (WHERE ${OPEN} AND t.estimated_value IS NOT NULL)::int AS open_with_value,
+           count(*) FILTER (WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours')::int AS closing_soon,
+           count(*) FILTER (WHERE t.publish_date >= now() - interval '7 days')::int AS new_week,
+           count(*) FILTER (WHERE t.publish_date >= now() - interval '14 days' AND t.publish_date < now() - interval '7 days')::int AS new_prev_week,
+           max(t.last_source_update) AS data_as_of
+      FROM tenders t`);
+  const byDepartment = await q.many(`
+    SELECT t.department AS label, count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
+      FROM tenders t WHERE ${OPEN} AND t.department IS NOT NULL
+     GROUP BY t.department ORDER BY count DESC, label LIMIT 8`);
+  const stateRows = await q.many(`
+    SELECT t.state AS label, count(*)::int AS count
+      FROM tenders t WHERE ${OPEN} AND t.state IS NOT NULL
+     GROUP BY t.state ORDER BY count DESC, label`);
+  const monthly = await q.many(`
+    SELECT to_char(date_trunc('month', t.publish_date AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM') AS month,
+           count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
+      FROM tenders t
+     WHERE t.publish_date >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') - interval '5 months'
+     GROUP BY 1 ORDER BY 1`);
+  const bands = await q.one(`
+    SELECT count(*) FILTER (WHERE t.estimated_value < 1000000)::int AS under_10l,
+           count(*) FILTER (WHERE t.estimated_value >= 1000000 AND t.estimated_value < 10000000)::int AS l10_to_1cr,
+           count(*) FILTER (WHERE t.estimated_value >= 10000000)::int AS over_1cr,
+           count(*) FILTER (WHERE t.estimated_value IS NULL)::int AS undisclosed
+      FROM tenders t WHERE ${OPEN}`);
+  const data = { kpi, byDepartment, stateRows, monthly, bands };
+  globalStatsCache = { at: Date.now(), data };
+  return data;
+}
+
 export function dashboardRoutes() {
   const r = Router();
 
@@ -35,15 +98,9 @@ export function dashboardRoutes() {
     asyncHandler(async (req, res) => {
       const userId = req.auth.user.id;
       const data = await withUserDb(req, async (q) => {
-        const kpi = await q.one(`
-          SELECT count(*) FILTER (WHERE ${OPEN})::int AS open_count,
-                 coalesce(sum(t.estimated_value) FILTER (WHERE ${OPEN}), 0) AS open_value,
-                 count(*) FILTER (WHERE ${OPEN} AND t.estimated_value IS NOT NULL)::int AS open_with_value,
-                 count(*) FILTER (WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours')::int AS closing_soon,
-                 count(*) FILTER (WHERE t.publish_date >= now() - interval '7 days')::int AS new_week,
-                 count(*) FILTER (WHERE t.publish_date >= now() - interval '14 days' AND t.publish_date < now() - interval '7 days')::int AS new_prev_week,
-                 max(t.last_source_update) AS data_as_of
-            FROM tenders t`);
+        // Market-wide aggregates (identical for every user; cached process-wide
+        // for a short window — see marketAggregates and BUG-REPORT #2).
+        const { kpi, byDepartment, stateRows, monthly, bands } = await marketAggregates(q);
         const watch = await q.one('SELECT count(*)::int AS n FROM watchlist_items WHERE user_id = $1', [userId]);
         const matched = await q.one(
           `SELECT count(DISTINCT i.tender_id)::int AS n
@@ -71,26 +128,6 @@ export function dashboardRoutes() {
             ORDER BY mm.matched_at DESC, t.submission_deadline NULLS LAST
             LIMIT 6`, [userId]);
 
-        const byDepartment = await q.many(`
-          SELECT t.department AS label, count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
-            FROM tenders t WHERE ${OPEN} AND t.department IS NOT NULL
-           GROUP BY t.department ORDER BY count DESC, label LIMIT 8`);
-        const stateRows = await q.many(`
-          SELECT t.state AS label, count(*)::int AS count
-            FROM tenders t WHERE ${OPEN} AND t.state IS NOT NULL
-           GROUP BY t.state ORDER BY count DESC, label`);
-        const monthly = await q.many(`
-          SELECT to_char(date_trunc('month', t.publish_date AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM') AS month,
-                 count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
-            FROM tenders t
-           WHERE t.publish_date >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') - interval '5 months'
-           GROUP BY 1 ORDER BY 1`);
-        const bands = await q.one(`
-          SELECT count(*) FILTER (WHERE t.estimated_value < 1000000)::int AS under_10l,
-                 count(*) FILTER (WHERE t.estimated_value >= 1000000 AND t.estimated_value < 10000000)::int AS l10_to_1cr,
-                 count(*) FILTER (WHERE t.estimated_value >= 10000000)::int AS over_1cr,
-                 count(*) FILTER (WHERE t.estimated_value IS NULL)::int AS undisclosed
-            FROM tenders t WHERE ${OPEN}`);
         const closing = await q.many(
           `SELECT ${TENDER_COLS} FROM tenders t
             WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours'

@@ -13,13 +13,19 @@
  *  - We never solve a CAPTCHA. `looksLikeCaptcha` lets the browser client detect
  *    a verification-gated page and back off instead of attempting to read it.
  *
- * NOTE (provisional selectors): the exact AOC page path, table id and column
- * wording vary across the ~45 GePNIC deployments and could not be verified
- * against a live portal at author time (the central portal was in emergency
- * maintenance). The column matching below is header-text driven and tolerant of
- * ordering/wording, and the page path/link text are configurable
- * (CRAWLER_CPPP_AOC_*), so a single live-verification pass can tune them without
- * code changes. The job that uses these is OFF by default until then.
+ * LIVE-VERIFIED (08 Dec 2026): the NIC GePNIC portals (central eprocure.gov.in
+ * and the state portals) have migrated to "NextGen GePNIC" — an Angular SPA
+ * served under /nggepnic with a JSON backend (nggepnic_home_service). On NextGen
+ * the public menu item is "Results of Tenders" (not "Award of Contract"), and it
+ * opens a CAPTCHA-GATED search form: there is no captcha-free AOC listing to
+ * read, and the search request is not even sent until a verification code is
+ * entered. The legacy "?page=...&service=page" deep links now return a ~2.5KB
+ * "eTender System" exception shell. These parsers are kept for any portal still
+ * on the legacy Tapestry layout and for a future human-in-the-loop (session
+ * relay) path; the column matching is header-text driven and tolerant of
+ * wording. `looksLikeNextGenShell` lets the browser client recognise a migrated
+ * portal and report it precisely. The crawl job stays OFF by default — see the
+ * CRAWLER_CPPP_AOC_* notes in config.js and the AOC results memory.
  */
 import * as cheerio from 'cheerio';
 import { cleanText } from '../../normalize.js';
@@ -60,6 +66,22 @@ export function looksLikeCaptcha(html) {
   // The NIC prompt that sits beside the box: "Enter the characters shown above",
   // "Please enter the verification code", "type the text shown in the image".
   return /enter\s+(?:the\s+)?(?:characters|verification code|text)\b|verification code shown|characters shown (?:above|in the image)/i.test(text);
+}
+
+/**
+ * True when a page is the modern NextGen GePNIC single-page-app shell (Angular,
+ * served under /nggepnic with the nggepnic_home_service JSON backend) rather
+ * than the legacy Tapestry listing. NextGen replaced the captcha-free public
+ * listing with a captcha-gated search, so the browser client treats a NextGen
+ * portal as unreadable-without-captcha and reports it, instead of mistaking the
+ * SPA shell for "layout changed" or an empty result. Verified live 08 Dec 2026.
+ * @param {string} html
+ * @returns {boolean}
+ */
+export function looksLikeNextGenShell(html) {
+  const text = String(html || '');
+  if (!text) return false;
+  return /nggepnic_home_service|\/nggepnic\b|gotoPageTop\s*\(/.test(text);
 }
 
 /**

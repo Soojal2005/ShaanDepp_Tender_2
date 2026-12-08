@@ -59,6 +59,30 @@ function departmentFrom(chain) {
 }
 
 /**
+ * The procurement type the alert / search "tender type" filter targets:
+ * Works / Goods / Services. On the GePNIC network this lives in the "Tender
+ * Category" field (`dto.category`); the portal's own "Tender Type" field holds
+ * the bidding mode (Open / Limited / Global), which no filter uses. Storing the
+ * bidding mode in `tender_type` meant a subscriber who picked "Works" matched
+ * zero tenders (see BUG-REPORT #1). This is the single mapping that keeps
+ * `tender_type` to the same Works/Goods/Services vocabulary GeM already uses, so
+ * the filter works across every source.
+ *
+ * Case-insensitive, and falls back to the other field so a portal that labels
+ * the columns differently still lands the right value. Anything that is not one
+ * of the three procurement types stays NULL rather than leaking a bidding mode
+ * back into the column.
+ */
+const PROCUREMENT_TYPES = { works: 'Works', goods: 'Goods', services: 'Services' };
+function procurementType(dto) {
+  for (const raw of [dto.category, dto.tenderType]) {
+    const key = cleanText(raw)?.toLowerCase();
+    if (key && PROCUREMENT_TYPES[key]) return PROCUREMENT_TYPES[key];
+  }
+  return null;
+}
+
+/**
  * @param {object} dto a row from createCpppClient().tenders()
  * @returns {{ record: object, problems: string[] }}
  */
@@ -248,7 +272,8 @@ function baseRecord(dto, { sourceId, title, deadline, emd, documents, city }) {
     state: cleanText(dto.state),
     city: city ? titleCase(city) : null,
     orgType: null,
-    tenderType: cleanText(dto.tenderType),
+    // Works / Goods / Services (not the Open/Limited bidding mode) — see procurementType.
+    tenderType: procurementType(dto),
     estimatedValue: toMoney(dto.tenderValue),
     emdAmount: emd,
     emdStatus: emd ? 'present' : 'not_published',
