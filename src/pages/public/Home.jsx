@@ -8,7 +8,7 @@ import {
 import { DEPARTMENTS, GROUPS, SERVICE_COUNT, itemsOf } from '../../content/services.js';
 import { useI18n } from '../../i18n/index.jsx';
 import { formatInr } from '../../lib/format.js';
-import EnquiryForm, { ACCESS_SERVICE } from '../../site/EnquiryForm.jsx';
+import EnquiryForm from '../../site/EnquiryForm.jsx';
 import FlowChart from '../../site/FlowChart.jsx';
 import PortalPreview from '../../site/PortalPreview.jsx';
 import { telHref, useSeo, useSiteConfig } from '../../site/hooks.js';
@@ -408,8 +408,10 @@ export default function Home() {
           <div className="lp-access2-side">
             <h2 id="access-title">{t('site.lp.accessTitle1')} <span>{t('site.lp.accessTitle2')}</span></h2>
           </div>
-          <div className="lp-access2-form">
-            <EnquiryForm idPrefix="home" service={ACCESS_SERVICE} kind="access_request" sendLabel={t('site.lp.submit')} rich />
+          <div className="lp-access2-form home-enquiry-card">
+            <h3>{t('site.enquireGeneral')}</h3>
+            <p className="cell-sub">{t('site.enquireHint')}</p>
+            <EnquiryForm idPrefix="home" />
           </div>
         </div>
       </section>

@@ -50,10 +50,10 @@ export function Contact() {
           </ul>
           <ContactButtons />
         </div>
-        <aside className="site-side-card">
-          <h2>{t('site.enquireGeneral')}</h2>
-          <p className="cell-sub">{t('site.enquireHint')}</p>
-          <EnquiryForm idPrefix="contact" />
+        <aside className="site-side-card access-request-card">
+          <h2>{t('site.access.formTitle')}</h2>
+          <p className="cell-sub">{t('site.access.formHint')}</p>
+          <EnquiryForm idPrefix="contact" service={ACCESS_SERVICE} kind="access_request" sendLabel={t('site.access.send')} rich />
         </aside>
       </div>
     </div>
