@@ -493,6 +493,7 @@ export default {
       otpSentNote: 'We emailed a 6-digit code. Enter it below to continue.', otpNeedEmail: 'Enter a valid email, then send the verification code.', otpNeed: 'Enter the 6-digit code we emailed you.',
       otpVerify: 'Verify email', otpVerifying: 'Verifying...', otpVerified: 'Email verified', otpInvalid: 'That code is invalid or has expired.', otpVerifyFirst: 'Verify your email to continue.' },
     sent: 'Thank you. Our team will contact you shortly.', callUs: 'Call us', chat: 'Chat on WhatsApp', waText: 'Hello, I would like to know more about: {service}',
+    waSendEnquiry: 'Send enquiry on WhatsApp', waEnquiryIntro: 'New Enquiry — Procure Brain', waEnquiryHint: 'Tap the button above to also send your enquiry via WhatsApp for a faster response.',
     aboutTitle: 'About Shan-Deep Management Advisory',
     aboutBody: ['SHAN-DEEP MANAGEMENT ADVISORY is a Bhopal-based independent consultancy. We help Indian manufacturers, traders, service providers and entrepreneurs access public procurement and grow in private markets.'],
     aboutSections: [
