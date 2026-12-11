@@ -42,6 +42,7 @@ function IconField({ label, required, optional, icon: Icon, children }) {
  */
 export default function EnquiryForm({ service = '', kind = 'general', idPrefix = 'enq', sendLabel, rich = false }) {
   const { t, lang } = useI18n();
+  const site = useSiteConfig();
   const { pending, run } = useAction();
   // Registering "as a company" (access_request) also captures the company's identity.
   const isAccess = kind === 'access_request';
@@ -62,6 +63,7 @@ export default function EnquiryForm({ service = '', kind = 'general', idPrefix =
     return () => { live = false; };
   }, [isAccess]);
   const [done, setDone] = useState(false);
+  const [submitted, setSubmitted] = useState(null);
   const [error, setError] = useState(null);
   // Registering as a company verifies the email up front: enter email -> get a
   // 6-digit code by mail -> verify it -> then the rest of the form can be sent.
@@ -116,14 +118,29 @@ export default function EnquiryForm({ service = '', kind = 'general', idPrefix =
       service: service || undefined, kind, message: form.message.trim() || undefined, language: lang, consent: form.consent, website: form.website,
       ...(isAccess && { gstin: trimmed('gstin'), address: trimmed('address'), city: trimmed('city'), state: trimmed('state'), industry: trimmed('industry'), keywords: trimmed('keywords'), otp: form.otp.trim() }),
     }));
-    if (out.ok) { setDone(true); setForm(blank); setOtpSent(false); setEmailVerified(false); } else setError(out.error);
+    if (out.ok) {
+      setSubmitted({ name: form.name.trim(), company: form.company.trim(), email: form.email.trim(), phone: form.phone.trim(), service, message: form.message.trim() });
+      setDone(true); setForm(blank); setOtpSent(false); setEmailVerified(false);
+    } else setError(out.error);
   };
 
   if (done) {
+    const waLines = [t('site.waEnquiryIntro')];
+    if (submitted?.name) waLines.push(`${t('site.f.name')}: ${submitted.name}`);
+    if (submitted?.company) waLines.push(`${t('site.f.company')}: ${submitted.company}`);
+    if (submitted?.email) waLines.push(`${t('site.f.email')}: ${submitted.email}`);
+    if (submitted?.phone) waLines.push(`${t('site.f.phone')}: ${submitted.phone}`);
+    if (submitted?.service) waLines.push(`Service: ${submitted.service}`);
+    if (submitted?.message) waLines.push('', submitted.message);
+    const waUrl = whatsappHref(site.whatsappNumber, waLines.join('\n'));
     return (
       <div className="site-form-done" role="status">
         <CheckCircle2 size={28} />
         <p>{t('site.sent')}</p>
+        <a className="btn btn-whatsapp" href={waUrl} target="_blank" rel="noopener noreferrer">
+          <MessageCircle size={15} />{t('site.waSendEnquiry')}
+        </a>
+        <p className="cell-sub">{t('site.waEnquiryHint')}</p>
         <ContactButtons topic={service} />
       </div>
     );
