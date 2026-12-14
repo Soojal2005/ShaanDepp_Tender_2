@@ -4,10 +4,11 @@ import {
   Bar, BarChart, CartesianGrid, Cell, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
-  Building2, CalendarClock, Download, FileSpreadsheet, FileText, Landmark, Layers, Trophy,
+  Building2, CalendarClock, Download, FileSpreadsheet, FileText, Landmark, Layers, TrendingUp, Trophy,
 } from 'lucide-react';
 import { can, useAuth } from '../../auth/AuthContext.jsx';
 import BundleView from '../../components/report/BundleView.jsx';
+import ForecastAnalytics from './ForecastAnalytics.jsx';
 import { Badge, Card, Empty, ErrorNote, Loading, PageHeader } from '../../components/ui.jsx';
 import { useI18n } from '../../i18n/index.jsx';
 import { api } from '../../lib/api.js';
@@ -317,9 +318,14 @@ function ReportLocker() {
 export function Reports() {
   const { t } = useI18n();
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'reports' ? 'reports' : 'analytics';
+  const rawTab = params.get('tab');
+  const tab = rawTab === 'reports' ? 'reports' : rawTab === 'forecast' ? 'forecast' : 'analytics';
   const crumbs = [{ label: t('nav.home'), to: '/app' }, { label: t('nav.reports') }];
-  const tabs = [['analytics', t('reports.tabAnalytics'), Building2], ['reports', t('reports.tabReports'), FileText]];
+  const tabs = [
+    ['analytics', t('reports.tabAnalytics'), Building2],
+    ['forecast', t('forecast.tabForecast'), TrendingUp],
+    ['reports', t('reports.tabReports'), FileText],
+  ];
   return (
     <>
       <PageHeader title={t('reports.title')} subtitle={t('reports.subtitle')} crumbs={crumbs} />
@@ -331,7 +337,7 @@ export function Reports() {
           </button>
         ))}
       </div>
-      {tab === 'analytics' ? <MarketAnalytics /> : <ReportLocker />}
+      {tab === 'analytics' ? <MarketAnalytics /> : tab === 'forecast' ? <ForecastAnalytics /> : <ReportLocker />}
     </>
   );
 }

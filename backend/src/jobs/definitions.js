@@ -8,6 +8,7 @@ import { log } from '../log.js';
 import { runDueDigests } from '../services/alerts/digest.js';
 import { seedProfilesFromSearches } from '../services/alerts/searchSeed.js';
 import { refreshMarketOverview } from '../services/analytics.js';
+import { refreshForecastOverview } from '../services/forecast.js';
 import { pollBounces } from '../services/mail/bounces.js';
 import { createGraphClient } from '../services/mail/graph.js';
 import { createSmtpClient } from '../services/mail/smtp.js';
@@ -22,9 +23,12 @@ import { createTenderbookClient } from '../services/ingestion/tenderbook.js';
 import { createCpppClient } from '../services/ingestion/sources/cppp/cppp.js';
 import { createCpppBrowserClient } from '../services/ingestion/sources/cppp/browser.js';
 import { normalizeCorrigendum, normalizeCpppAward, normalizeCpppTender } from '../services/ingestion/sources/cppp/normalize.js';
+import { createNggepnicClient } from '../services/ingestion/sources/cppp/nggepnic.js';
 import { portalById, portalClientOptions, sweepPortals } from '../services/ingestion/sources/cppp/portals.js';
 import { GEM_BASE_URL, createGemClient } from '../services/ingestion/sources/gem/gem.js';
 import { normalizeGemTender } from '../services/ingestion/sources/gem/normalize.js';
+import { normalizeGemAward } from '../services/ingestion/sources/gem/normalizeAward.js';
+import { createGemResultsClient } from '../services/ingestion/sources/gem/results.js';
 import { refreshGemAwardActivity } from '../services/gemAwardActivity.js';
 import { createNprocureClient } from '../services/ingestion/sources/nprocure/nprocure.js';
 import { createBiharClient } from '../services/ingestion/sources/bihar/bihar.js';
@@ -287,30 +291,106 @@ export function createJobs(db, deps = {}) {
       },
     },
 
+    'crawl-gem-results': {
+      label: 'GeM awarded-bids results',
+      description: 'Reads awarded bids from GeM (bidplus.gem.gov.in) using the same public listing endpoint with the awarded-bid filter. Records which department awarded which items and when. Winner name and awarded value are NOT available (login-gated) and stay NULL. OFF by default.',
+      enabled: Boolean(gem.enabled && gem.results?.enabled),
+      catchUp: true,
+      intervalMinutes: gem.results?.intervalMinutes ?? 360,
+      cron: (gem.results?.intervalMinutes ?? 360) >= 60 ? `0 */${Math.max(1, Math.round((gem.results?.intervalMinutes ?? 360) / 60))} * * *` : `*/${gem.results?.intervalMinutes ?? 360} * * * *`,
+      timezone: 'Asia/Kolkata',
+      async run({ maxPages: runMaxPages } = {}) {
+        const portal = portalById(GEM_PROVIDER_ID);
+        const last = await db.withContext(SYSTEM, (q) => q.maybeOne(
+          `SELECT health->'source'->'cursor' AS cursor FROM ingestion_runs
+            WHERE provider_id = $1 AND kind = 'results' AND status <> 'running'
+              AND health->'source'->'cursor' IS NOT NULL
+            ORDER BY id DESC LIMIT 1`, [GEM_PROVIDER_ID]));
+        const client = createGemResultsClient({
+          baseUrl: portal?.baseUrl ?? GEM_BASE_URL,
+          cursor: last?.cursor ?? null,
+          maxPages: runMaxPages ?? gem.results?.maxPages ?? 200,
+          recentDays: gem.results?.recentDays ?? 180,
+          requestDelayMs: gem.requestDelayMs,
+          userAgent: crawler.userAgent,
+          timeoutMs: crawler.timeoutMs,
+        });
+        const r = await runIngestion(db, {
+          providerId: GEM_PROVIDER_ID, kind: 'results', trigger: 'schedule', client, normalize: normalizeGemAward,
+          pageSize: 100, maxPages: 100_000, pageDelayMs: 0,
+        });
+        const sweep = client.report?.() ?? {};
+        if (r.status === 'failed') throw new Error(`GeM results crawl failed: ${r.error ?? r.warnings?.[0] ?? 'no awards were read'}`);
+        return {
+          status: r.status, inserted: r.inserted, updated: r.updated, skipped: r.skipped, errors: r.errors,
+          requests: sweep.requests, awardedBids: sweep.total, awardsSeen: sweep.awardsSeen,
+          daysVisited: sweep.daysVisited, cycleComplete: sweep.cycleComplete, stoppedBy: sweep.stoppedBy,
+          cursor: sweep.cursor, activity: r.inserted + r.updated,
+        };
+      },
+    },
+
     'crawl-gepnic-results': {
       label: 'Government portal results crawl (AOC)',
-      description: 'Reads the public Award-of-Contract (AOC) listing from each GePNIC portal — who won each tender and, where published, the contract value and bidders — and records them as tender results. Never solves a captcha; a captcha-gated AOC view is skipped and reported. OFF until verified against a live portal.',
+      description: 'Reads Award-of-Contract (AOC) data from GePNIC portals using the nggepnic JSON API. For each portal, finds closed tenders with a stored workItemId and calls the captcha-free get-aoc-summary endpoint. Never solves a captcha. Also falls back to the browser AOC flow for portals where the nggepnic path finds nothing.',
       enabled: Boolean(crawler.enabled && crawler.results?.enabled),
-      // Recover a missed crawl after a cold start (see scheduler catch-up).
       catchUp: true,
       intervalMinutes: resultsIntervalMinutes,
       cron: resultsIntervalMinutes >= 60 ? `0 */${Math.max(1, Math.round(resultsIntervalMinutes / 60))} * * *` : `*/${resultsIntervalMinutes} * * * *`,
       timezone: 'Asia/Kolkata',
       async run({ only } = {}) {
-        // Only plain GePNIC portals (no bespoke adapter) have the AOC flow, and
-        // only the browser engine implements results(). GeM has its own job and
-        // is already excluded from `portals` (sweepPortals).
         const targets = (only ? portals.filter((p) => p.id === only) : portals).filter((p) => !p.adapter);
         const out = [];
         let inserted = 0;
         let updated = 0;
         const gap = crawler.requestDelayMs ?? 1500;
+        const maxAocPerPortal = crawler.results?.maxDetails ?? 60;
+
         for (let i = 0; i < targets.length; i++) {
           const portal = targets[i];
           if (i) await sleep(gap);
+
+          // nggepnic path: find closed tenders with a workItemId that have no
+          // award yet, then fetch AOC via the captcha-free JSON endpoint.
+          const closed = await db.withContext(SYSTEM, (q) => q.many(
+            `SELECT t.work_item_id FROM tenders t
+              WHERE t.provider_id = $1
+                AND t.work_item_id IS NOT NULL
+                AND t.submission_deadline < now()
+                AND NOT EXISTS (
+                  SELECT 1 FROM historical_awards a
+                   WHERE a.provider = $1 AND a.source_tender_ref = t.source_id
+                )
+              ORDER BY t.submission_deadline DESC
+              LIMIT $2`,
+            [portal.id, maxAocPerPortal]
+          ));
+
+          if (closed.length) {
+            const nggClient = createNggepnicClient({
+              baseUrl: portal.baseUrl,
+              state: portal.state,
+              workItemIds: closed.map((r) => r.work_item_id),
+              maxAocFetches: maxAocPerPortal,
+            });
+            const normalize = (dto) => normalizeCpppAward(portal.state ? { state: portal.state, ...dto } : dto);
+            let r = null;
+            let error = null;
+            try { r = await runIngestion(db, { providerId: portal.id, kind: 'results', trigger: 'schedule', client: nggClient, normalize }); }
+            catch (err) { error = err.message; log.warn('nggepnic results crawl error', { portal: portal.id, error: err.message }); }
+            if (r) {
+              inserted += r.inserted; updated += r.updated;
+              out.push({ portal: portal.id, engine: 'nggepnic', status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors, candidates: closed.length, note: r.warnings?.[0] ?? null });
+            } else {
+              out.push({ portal: portal.id, engine: 'nggepnic', status: 'failed', error, candidates: closed.length });
+            }
+            continue;
+          }
+
+          // Legacy browser fallback for portals where no workItemIds are stored yet.
           const client = makeCrawlerClient(portal);
           if (typeof client.results !== 'function') {
-            out.push({ portal: portal.id, status: 'skipped', reason: 'no AOC flow (http engine / adapter)' });
+            out.push({ portal: portal.id, status: 'skipped', reason: 'no workItemIds stored and no browser AOC flow' });
             continue;
           }
           const normalize = (dto) => normalizeCpppAward(portal.state ? { state: portal.state, ...dto } : dto);
@@ -323,9 +403,9 @@ export function createJobs(db, deps = {}) {
           }
           if (r) {
             inserted += r.inserted; updated += r.updated;
-            out.push({ portal: portal.id, status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors, note: r.warnings?.[0] ?? null });
+            out.push({ portal: portal.id, engine: 'browser', status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors, note: r.warnings?.[0] ?? null });
           } else {
-            out.push({ portal: portal.id, status: 'failed', error });
+            out.push({ portal: portal.id, engine: 'browser', status: 'failed', error });
           }
         }
         const failed = out.filter((r) => r.status === 'failed').length;
@@ -376,13 +456,14 @@ export function createJobs(db, deps = {}) {
 
     'refresh-market-analytics': {
       label: 'Refresh market analytics',
-      description: 'Recomputes the whole-market Reports & Analytics figures into the in-process cache so the page loads instantly (every 20 minutes).',
+      description: 'Recomputes the whole-market Reports & Analytics figures and forecast into the in-process cache so the page loads instantly (every 20 minutes).',
       enabled: true,
       cron: '*/20 * * * *',
       quiet: true,
       async run() {
         const o = await refreshMarketOverview(db);
-        return { tenders: o.kpi.total, activity: o.kpi.total };
+        const f = await refreshForecastOverview(db);
+        return { tenders: o.kpi.total, forecastCycles: f.kpi.recurringCycles, activity: o.kpi.total };
       },
     },
 

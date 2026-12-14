@@ -144,18 +144,19 @@ const schema = z.object({
   CRAWLER_FETCH_DETAILS: boolDefaultOn,
   CRAWLER_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
 
-  // Award-of-Contract (tender results) crawl. Reads each GePNIC portal's PUBLIC
-  // AOC listing — who won and the contract value — into the Results page, the
-  // same place the vendor feed and Excel uploads land.
+  // Award-of-Contract (tender results) crawl. Two paths:
   //
-  // OFF by default, and now effectively unavailable by scraping: a live check on
-  // 08 Dec 2026 found the NIC GePNIC portals (central + state) migrated to
-  // "NextGen GePNIC", an Angular SPA whose "Results of Tenders" view is a
-  // CAPTCHA-GATED search — there is no captcha-free AOC listing left to read, and
-  // the crawler never solves a captcha. The browser client detects a NextGen
-  // portal and reports it (health.aoc.nextgen / captcha) instead of failing
-  // silently. The parsers + the settings below are kept for any portal still on
-  // the legacy Tapestry layout and for a future human-in-the-loop session relay.
+  // 1. nggepnic JSON API (preferred): for tenders whose workItemId was captured
+  //    during the active-tenders crawl, calls the captcha-free
+  //    /nggepnic_home_service/home/get-aoc-summary endpoint to fetch the
+  //    winner, contract value and bidders. No browser needed, no captcha.
+  //
+  // 2. Legacy browser fallback: for portals where no workItemIds are stored
+  //    yet, falls back to the browser-based AOC page (mostly dead on NextGen
+  //    portals — captcha-gated — but kept for any portal still on legacy).
+  //
+  // OFF by default: enable once the active-tenders crawl has stored workItemIds
+  // for enough closed tenders to make the AOC lookups worthwhile.
   CRAWLER_RESULTS_ENABLED: bool,
   CRAWL_RESULTS_INTERVAL_MINUTES: z.coerce.number().int().min(30).default(720),
   CRAWLER_RESULTS_MAX_PAGES: z.coerce.number().int().min(1).max(2000).default(20),
@@ -204,6 +205,15 @@ const schema = z.object({
   GEM_AWARD_ACTIVITY_INTERVAL_MINUTES: z.coerce.number().int().min(60).default(1440),
   GEM_AWARD_ACTIVITY_RECENT_DAYS: z.coerce.number().int().min(7).max(365).default(90),
   GEM_AWARD_ACTIVITY_MAX_CATEGORIES: z.coerce.number().int().min(1).max(200).default(46),
+
+  // GeM awarded-bids results scraper — fetches actual awarded bid documents
+  // (not just counts) and stores them as historical_awards for the Results &
+  // Analytics dashboard. The listing returns bid details but NOT the winner or
+  // value (login-gated), so those stay NULL. OFF by default.
+  GEM_RESULTS: bool,
+  GEM_RESULTS_INTERVAL_MINUTES: z.coerce.number().int().min(30).default(360),
+  GEM_RESULTS_MAX_PAGES: z.coerce.number().int().min(1).max(1000).default(200),
+  GEM_RESULTS_RECENT_DAYS: z.coerce.number().int().min(30).max(365).default(180),
 
   // On-demand GePNIC document download. A warm, anonymous Playwright context per
   // portal is kept alive and lends pooled pages to re-walk the live listing and
@@ -444,6 +454,12 @@ function load(env) {
         intervalMinutes: c.GEM_AWARD_ACTIVITY_INTERVAL_MINUTES,
         recentDays: c.GEM_AWARD_ACTIVITY_RECENT_DAYS,
         maxCategories: c.GEM_AWARD_ACTIVITY_MAX_CATEGORIES,
+      }),
+      results: Object.freeze({
+        enabled: c.GEM_RESULTS,
+        intervalMinutes: c.GEM_RESULTS_INTERVAL_MINUTES,
+        maxPages: c.GEM_RESULTS_MAX_PAGES,
+        recentDays: c.GEM_RESULTS_RECENT_DAYS,
       }),
     }),
     gepnic: Object.freeze({

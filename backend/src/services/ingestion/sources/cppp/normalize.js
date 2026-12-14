@@ -289,6 +289,7 @@ function baseRecord(dto, { sourceId, title, deadline, emd, documents, city }) {
     boqText: null,
     documents,
     corrigenda: corrigendaFrom(dto.corrigenda),
+    workItemId: cleanText(dto.workItemId) ?? null,
   };
 }
 

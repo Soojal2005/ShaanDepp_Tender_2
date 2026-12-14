@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { asyncHandler, badRequest, notFound } from '../errors.js';
 import { actorOf } from '../services/audit.js';
 import { getInterestOverview, getMarketOverview } from '../services/analytics.js';
+import { getForecastOverview, getInterestForecast } from '../services/forecast.js';
 import { generateForOrganizations, releaseBundle, releaseToPlan } from '../services/bundle/index.js';
 import { isMonday, previousWeekStart } from '../services/bundle/period.js';
 import { bundlePdf } from '../services/bundle/pdf.js';
@@ -34,6 +35,16 @@ export function reportRoutes() {
       return res.json(payload);
     }
     res.json({ ...(await getMarketOverview(req.app.locals.db)), scope: 'market' });
+  }));
+
+  // Forecast analytics: recurring tender predictions + projected pipeline.
+  r.get('/analytics/forecast', asyncHandler(async (req, res) => {
+    const { scope } = parse(z.object({ scope: z.enum(['market', 'interest']).default('market') }), req.query);
+    if (scope === 'interest') {
+      const payload = await withUserDb(req, (q) => getInterestForecast(q, req.auth.user.id));
+      return res.json(payload);
+    }
+    res.json({ ...(await getForecastOverview(req.app.locals.db)), scope: 'market' });
   }));
 
   r.get('/bundles', asyncHandler(async (req, res) => {

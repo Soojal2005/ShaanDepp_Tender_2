@@ -41,9 +41,9 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
         org_type, tender_type, estimated_value, emd_amount, emd_status, tender_fee,
         publish_date, prebid_date, submission_deadline, opening_date, status,
         has_boq, has_documents, eligibility_summary, payment_terms, delivery_terms, penalty_terms,
-        boq_text, payload_checksum, last_source_update)
+        boq_text, payload_checksum, last_source_update, work_item_id)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-             $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33, now())
+             $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33, now(), $34)
      ON CONFLICT (provider_id, source_id) DO UPDATE SET
        -- Detail-page fields (source link, category, tender type) come from the
        -- follow-up detail fetch; a later listing-only crawl carries NULL for them,
@@ -73,7 +73,8 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
        delivery_terms = COALESCE(EXCLUDED.delivery_terms, tenders.delivery_terms),
        penalty_terms = COALESCE(EXCLUDED.penalty_terms, tenders.penalty_terms),
        boq_text = COALESCE(EXCLUDED.boq_text, tenders.boq_text),
-       payload_checksum = EXCLUDED.payload_checksum, last_source_update = now()
+       payload_checksum = EXCLUDED.payload_checksum, last_source_update = now(),
+       work_item_id = COALESCE(EXCLUDED.work_item_id, tenders.work_item_id)
      WHERE tenders.payload_checksum IS DISTINCT FROM EXCLUDED.payload_checksum
      RETURNING id, (xmax = 0) AS inserted`,
     [
@@ -85,7 +86,7 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
       rec.orgType, rec.tenderType, rec.estimatedValue, rec.emdAmount, rec.emdStatus, rec.tenderFee,
       rec.publishDate, rec.prebidDate, rec.submissionDeadline, rec.openingDate, rec.status,
       rec.hasBoq, rec.hasDocuments, rec.eligibilitySummary, rec.paymentTerms, rec.deliveryTerms, rec.penaltyTerms,
-      rec.boqText, rec.checksum,
+      rec.boqText, rec.checksum, rec.workItemId ?? null,
     ]
   );
   if (!row) return 'skipped';
