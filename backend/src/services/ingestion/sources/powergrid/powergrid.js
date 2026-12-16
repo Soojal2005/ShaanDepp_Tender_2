@@ -31,10 +31,12 @@ import { log } from '../../../../log.js';
 import { cleanText } from '../../normalize.js';
 import { SourceError } from '../../tenderbook.js';
 import { fetchHtml } from '../cppp/http.js';
+import { toCpppDate } from '../cppp/normalize.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const LIST_PATH = '/pgciltenders/u/view-published-tender.aspx';
+const AOC_LIST_PATH = '/pgciltenders/u/view-published-aoc.aspx';
 const DETAIL_BASE = '/pgciltenders/u/';
 const DEPARTMENT = 'Power Grid Corporation of India (POWERGRID)';
 
@@ -274,6 +276,113 @@ export function parsePowergridCorrigendumDetail(html, { baseUrl = 'https://apps.
 
 const stripUndefined = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null));
 
+// ─── Award-of-Contract (AOC) ────────────────────────────────────────────────
+// POWERGRID publishes a public AOC index at view-published-aoc.aspx (verified
+// 16 December 2026). The page is fully server-rendered ASP.NET with table id
+// "b_gData". Each row links to a detail page (view-published-aoc-details.aspx)
+// that carries contract value, bidder count, all qualified parties, completion
+// date and MSE status — richer than any NIC portal's captcha-free AOC endpoint.
+//
+// The listing carries ~55 rows for the last month (dt=onemonth) on a single
+// page. The detail page uses the same bilingual label/value pair structure as
+// the tender detail page.
+
+const AOC_DETAIL_LABELS = {
+  aocId: /^aoc id$/,
+  refNo: /^tender reference no\.?$/,
+  title: /^tender title$/,
+  description: /^tender description$/,
+  bidCount: /^no of bids$/,
+  bidsReceived: /^no of bids received$/,
+  l1Name: /^l1 bidder name$/,
+  l1Address: /^l1 bidder address$/,
+  contractValue: /^contract value$/,
+  currency: /^currency$/,
+  contractDate: /^contract date$/,
+  completionDate: /^completion date$/,
+  partiesQualified: /^parties qualified$/,
+  partiesNotQualified: /^parties not qualified$/,
+  awardedToMse: /^w[h]?ether awarded to mse$/,
+  mseCategory: /^mse category$/,
+  remarks: /^remarks$/,
+};
+
+/**
+ * Parse the POWERGRID published-AOC listing HTML. Pure.
+ * @param {string} html
+ * @param {{baseUrl?:string,state?:string|null}} [opts]
+ * @returns {object[]}
+ */
+export function parsePowergridAocListing(html, { baseUrl = 'https://apps.powergrid.in', state = null } = {}) {
+  const root = String(baseUrl).replace(/\/$/, '');
+  const $ = cheerio.load(html || '');
+  const byId = new Map();
+  const selector = $('#b_gData').length ? '#b_gData tbody tr' : 'table tbody tr';
+
+  $(selector).each((_, tr) => {
+    const tds = $(tr).find('td');
+    if (tds.length < 6) return;
+
+    let aocGuid = null;
+    let tenderGuid = null;
+    $(tr).find('a[href]').each((_, a) => {
+      const href = $(a).attr('href') ?? '';
+      const am = href.match(/aocid=([0-9a-f-]+)/i);
+      if (am) aocGuid = am[1];
+      const tm = href.match(/tid=([0-9a-f-]+)/i);
+      if (tm) tenderGuid = tm[1];
+    });
+    if (!aocGuid || byId.has(aocGuid)) return;
+
+    const refText = cleanText($(tds[2]).text());
+    const refNo = refText ? refText.replace(/^Ref\s*No\s*:\s*/i, '').trim() : null;
+
+    byId.set(aocGuid, {
+      aocGuid,
+      aocNumericId: cleanText($(tds[1]).text()),
+      tenderGuid,
+      refNo,
+      awardedTo: cleanText($(tds[4]).text()) || null,
+      contractDate: cleanText($(tds[3]).text()),
+      detailUrl: `${root}${DETAIL_BASE}view-published-aoc-details.aspx?aocid=${aocGuid}`,
+      state,
+      sourcePortal: 'powergrid',
+    });
+  });
+  return [...byId.values()];
+}
+
+/**
+ * Parse a POWERGRID per-award AOC detail page. Pure.
+ * Same bilingual label/value table as the tender detail page.
+ * @param {string} html
+ * @returns {object}
+ */
+export function parsePowergridAocDetail(html) {
+  const $ = cheerio.load(html || '');
+  const values = new Map();
+  $('tr').each((_, tr) => {
+    const cells = $(tr).children('td,th');
+    for (let i = 0; i + 1 < cells.length; i += 2) {
+      const raw = cleanText(cells.eq(i).text());
+      const value = cleanText(cells.eq(i + 1).text());
+      if (!raw || !value) continue;
+      const label = raw.split('/')[0].trim().toLowerCase();
+      if (label && !values.has(label)) values.set(label, value);
+    }
+  });
+
+  const out = {};
+  for (const [field, pattern] of Object.entries(AOC_DETAIL_LABELS)) {
+    const key = [...values.keys()].find((k) => pattern.test(k));
+    if (!key) continue;
+    const value = values.get(key);
+    if (EMPTY_VALUE.test(value)) continue;
+    out[field] = value;
+  }
+  return out;
+}
+
 /**
  * Build the POWERGRID client. Same interface as the other crawlers:
  * tenders({ page }) -> { content, totalElements, totalPages, page }.
@@ -356,5 +465,76 @@ export function createPowergridClient(opts = {}) {
     return { content, totalElements: content.length, totalPages: 1, page: 0 };
   }
 
-  return { tenders };
+  async function results({ page = 0 } = {}) {
+    if (page > 0) return { content: [], totalElements: 0, totalPages: 1, page };
+    const url = `${root}${AOC_LIST_PATH}?dt=${encodeURIComponent(dt)}`;
+    const html = await fetchHtml(url, { fetchImpl, userAgent, timeoutMs });
+    const rows = parsePowergridAocListing(html, { baseUrl: root, state });
+    if (!rows.length) {
+      throw new SourceError('POWERGRID AOC listing returned no parseable rows (portal layout may have changed).');
+    }
+
+    let detailed = 0;
+    let left = maxDetails;
+    for (const row of rows) {
+      if (left <= 0) break;
+      if (!row.detailUrl) continue;
+      left -= 1;
+      try {
+        const detailHtml = await fetchHtml(row.detailUrl, { fetchImpl, userAgent, timeoutMs });
+        const detail = parsePowergridAocDetail(detailHtml);
+        if (Object.keys(detail).length) {
+          if (detail.title) row.title = detail.title;
+          if (detail.refNo) row.refNo = row.refNo ?? detail.refNo;
+          if (detail.contractValue) row.contractValue = detail.contractValue;
+          if (detail.contractDate) row.contractDate = detail.contractDate;
+          if (detail.l1Name) row.awardedTo = row.awardedTo ?? detail.l1Name;
+          if (detail.bidCount) row.bidderCount = parseInt(detail.bidCount, 10) || null;
+          if (detail.bidsReceived) row.bidsReceivedCount = parseInt(detail.bidsReceived, 10) || null;
+          if (detail.partiesQualified) {
+            const names = detail.partiesQualified.split(/[;,\n]+/).map((n) => cleanText(n)).filter(Boolean);
+            if (names.length) {
+              const awardedLower = (row.awardedTo ?? '').toLowerCase();
+              row.bidders = names.map((name) => ({
+                name,
+                rank: name.toLowerCase() === awardedLower ? 1 : null,
+                technicallyQualified: true,
+              }));
+            }
+          }
+          if (detail.contractDate && detail.completionDate) {
+            const start = toCpppDate(detail.contractDate);
+            const end = toCpppDate(detail.completionDate);
+            if (start && end && end > start) {
+              row.completionPeriodDays = Math.round((end - start) / 86_400_000);
+            }
+          }
+          detailed += 1;
+        }
+      } catch (err) {
+        log.warn('powergrid aoc detail fetch failed', { aocGuid: row.aocGuid, error: err.message });
+      }
+      if (requestDelayMs) await sleep(requestDelayMs);
+    }
+
+    const content = rows.map((row) => ({
+      tenderId: `aoc-${row.aocGuid}`,
+      refNo: row.refNo,
+      title: row.title ?? (row.refNo ? `POWERGRID Tender ${row.refNo}` : null),
+      organisationChain: DEPARTMENT,
+      awardedTo: row.awardedTo,
+      contractValue: row.contractValue ?? null,
+      awardDate: row.contractDate,
+      sourcePortal: 'powergrid',
+      completionPeriodDays: row.completionPeriodDays ?? null,
+      bidders: row.bidders ?? [],
+      tenderGuid: row.tenderGuid,
+      state,
+    }));
+
+    log.info('powergrid aoc crawl complete', { baseUrl: root, rows: content.length, detailed });
+    return { content, totalElements: content.length, totalPages: 1, page: 0 };
+  }
+
+  return { tenders, results };
 }

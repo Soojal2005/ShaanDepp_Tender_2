@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parsePowergridListing, parsePowergridDetail, createPowergridClient } from '../src/services/ingestion/sources/powergrid/powergrid.js';
-import { normalizeCpppTender } from '../src/services/ingestion/sources/cppp/normalize.js';
+import { parsePowergridListing, parsePowergridDetail, parsePowergridAocListing, parsePowergridAocDetail, createPowergridClient } from '../src/services/ingestion/sources/powergrid/powergrid.js';
+import { normalizeCpppTender, normalizeCpppAward } from '../src/services/ingestion/sources/cppp/normalize.js';
 
 // A faithful trim of the real apps.powergrid.in/pgciltenders/u/view-published-tender.aspx
 // table (verified 2026-11-21): # | Location | Ref/Title | Closing/Opening | Published | View | Corrig.
@@ -193,5 +193,166 @@ describe('POWERGRID detail page (the money the index omits)', () => {
     const res = await fresh.tenders({});
     assert.equal(seen.filter((u) => u.includes('details')).length, rows.length);
     assert.equal(res.content[0].emdAmount, '99000');
+  });
+});
+
+// ─── POWERGRID AOC (Award of Contract) ──────────────────────────────────────
+// Faithful trim of view-published-aoc.aspx?dt=onemonth (verified 16 Dec 2026).
+const AOC_HTML = `
+<table id="b_gData"><thead><tr>
+  <th>#</th><th>AoC Id</th><th>Tender Details</th><th>Contract Date</th>
+  <th>L1 Bidder Name</th><th>L1 Bidder Address</th><th></th><th></th>
+</tr></thead><tbody>
+  <tr>
+    <td>1</td>
+    <td>22297</td>
+    <td>Ref No: NR1/NT/S-MISC/DOM/ZA2/26/14862</td>
+    <td>Thu, 10-Dec-2026</td>
+    <td>AK Fiber Solutions Private Limited</td>
+    <td>Delhi</td>
+    <td><a href="view-published-tender-details.aspx?tid=aaa11111-2222-3333-4444-555566667777">Tender Details</a></td>
+    <td><a href="view-published-aoc-details.aspx?aocid=bbb11111-2222-3333-4444-555566667777">AoC Details</a></td>
+  </tr>
+  <tr>
+    <td>2</td>
+    <td>22296</td>
+    <td>Ref No: ER2/NT/G-OFFEQ/DOM/EC4/26/15600</td>
+    <td>Fri, 05-Dec-2026</td>
+    <td>Siemens Ltd</td>
+    <td></td>
+    <td><a href="view-published-tender-details.aspx?tid=ccc11111-2222-3333-4444-555566667777">Tender Details</a></td>
+    <td><a href="view-published-aoc-details.aspx?aocid=ddd11111-2222-3333-4444-555566667777">AoC Details</a></td>
+  </tr>
+  <tr><td colspan="8">No records</td></tr>
+</tbody></table>`;
+
+const AOC_DETAIL_HTML = `
+<table>
+  <tr><td>AoC Id / ए.ओ.सी</td><td>22297</td></tr>
+  <tr><td>Tender Reference No. / निविदा</td><td>NR1/NT/S-MISC/DOM/ZA2/26/14862</td></tr>
+  <tr><td>Tender Title / निविदा शीर्षक</td><td>NIT for leasing of dark fiber from Bareilly to Lucknow</td></tr>
+  <tr><td>Tender Description / निविदा विवरण</td><td>Leasing of dark fiber OFC</td></tr>
+  <tr><td>No Of Bids / बोलियों</td><td>5</td></tr>
+  <tr><td>No Of Bids Received / बोलियाँ प्राप्त</td><td>5</td></tr>
+  <tr><td>L1 Bidder Name / एल1 बोलीदाता</td><td>AK Fiber Solutions Private Limited</td></tr>
+  <tr><td>L1 Bidder Address / एल1 पता</td><td>45 Industrial Area, Delhi</td></tr>
+  <tr><td>Contract Value / अनुबंध मूल्य</td><td>239976</td></tr>
+  <tr><td>Currency / मुद्रा</td><td>INR</td></tr>
+  <tr><td>Contract Date / अनुबंध तिथि</td><td>Thu, 10-Dec-2026 12:00 AM</td></tr>
+  <tr><td>Completion Date / पूर्णता तिथि</td><td>Wed, 10-Jun-2027 12:00 AM</td></tr>
+  <tr><td>Parties Qualified / योग्य पक्ष</td><td>AK Fiber Solutions Private Limited; Bharti Airtel Ltd; Sterlite Technologies; Jio Platforms; HFCL Ltd</td></tr>
+  <tr><td>Parties Not Qualified / अयोग्य पक्ष</td><td></td></tr>
+  <tr><td>Wether Awarded to MSE / एम.एस.ई</td><td>Yes</td></tr>
+  <tr><td>MSE Category / एम.एस.ई श्रेणी</td><td>General</td></tr>
+  <tr><td>Remarks / टिप्पणी</td><td>NA</td></tr>
+</table>`;
+
+describe('POWERGRID AOC listing parsing', () => {
+  it('extracts aocGuid, tenderGuid, refNo, L1 bidder and contract date', () => {
+    const rows = parsePowergridAocListing(AOC_HTML);
+    assert.equal(rows.length, 2);
+    const [a, b] = rows;
+    assert.equal(a.aocGuid, 'bbb11111-2222-3333-4444-555566667777');
+    assert.equal(a.tenderGuid, 'aaa11111-2222-3333-4444-555566667777');
+    assert.equal(a.refNo, 'NR1/NT/S-MISC/DOM/ZA2/26/14862');
+    assert.equal(a.awardedTo, 'AK Fiber Solutions Private Limited');
+    assert.equal(a.contractDate, 'Thu, 10-Dec-2026');
+    assert.match(a.detailUrl, /view-published-aoc-details\.aspx\?aocid=bbb11111/);
+    assert.equal(b.aocGuid, 'ddd11111-2222-3333-4444-555566667777');
+    assert.equal(b.awardedTo, 'Siemens Ltd');
+  });
+
+  it('deduplicates by aocGuid and skips layout rows', () => {
+    const html = AOC_HTML.replace('ddd11111', 'bbb11111');
+    const rows = parsePowergridAocListing(html);
+    assert.equal(rows.length, 1);
+  });
+
+  it('returns empty for no-data HTML', () => {
+    assert.deepEqual(parsePowergridAocListing(''), []);
+    assert.deepEqual(parsePowergridAocListing('<table><tbody></tbody></table>'), []);
+  });
+});
+
+describe('POWERGRID AOC detail parsing', () => {
+  it('reads all fields from the bilingual label/value table', () => {
+    const d = parsePowergridAocDetail(AOC_DETAIL_HTML);
+    assert.equal(d.aocId, '22297');
+    assert.equal(d.refNo, 'NR1/NT/S-MISC/DOM/ZA2/26/14862');
+    assert.equal(d.title, 'NIT for leasing of dark fiber from Bareilly to Lucknow');
+    assert.equal(d.bidCount, '5');
+    assert.equal(d.bidsReceived, '5');
+    assert.equal(d.l1Name, 'AK Fiber Solutions Private Limited');
+    assert.equal(d.contractValue, '239976');
+    assert.equal(d.currency, 'INR');
+    assert.match(d.contractDate, /10-Dec-2026/);
+    assert.match(d.completionDate, /10-Jun-2027/);
+    assert.match(d.partiesQualified, /AK Fiber.*Bharti Airtel.*HFCL/);
+    assert.equal(d.awardedToMse, 'Yes');
+    assert.equal(d.mseCategory, 'General');
+  });
+
+  it('skips NA/nil placeholder values', () => {
+    const d = parsePowergridAocDetail(AOC_DETAIL_HTML);
+    assert.ok(!('remarks' in d));
+  });
+
+  it('returns empty for error or blank pages', () => {
+    assert.deepEqual(parsePowergridAocDetail(''), {});
+    assert.deepEqual(parsePowergridAocDetail('<html><p>Some error occurred.</p></html>'), {});
+  });
+});
+
+describe('POWERGRID AOC results client', () => {
+  it('returns DTOs shaped for normalizeCpppAward, with detail enrichment', async () => {
+    const fetchImpl = async (url) => ({
+      ok: true, status: 200,
+      text: async () => (url.includes('aoc-details') ? AOC_DETAIL_HTML : AOC_HTML),
+    });
+    const client = createPowergridClient({ fetchImpl, fetchDetails: true, requestDelayMs: 0 });
+    const res = await client.results({ page: 0 });
+    assert.equal(res.content.length, 2);
+    const [a] = res.content;
+    assert.equal(a.tenderId, 'aoc-bbb11111-2222-3333-4444-555566667777');
+    assert.equal(a.refNo, 'NR1/NT/S-MISC/DOM/ZA2/26/14862');
+    assert.equal(a.awardedTo, 'AK Fiber Solutions Private Limited');
+    assert.equal(a.contractValue, '239976');
+    assert.equal(a.tenderGuid, 'aaa11111-2222-3333-4444-555566667777');
+    assert.equal(a.organisationChain, 'Power Grid Corporation of India (POWERGRID)');
+    assert.equal(a.bidders.length, 5);
+    assert.equal(a.bidders[0].rank, 1, 'L1 bidder gets rank 1');
+    assert.ok(a.completionPeriodDays > 0, 'completion period computed from contract and completion dates');
+  });
+
+  it('page > 0 returns empty', async () => {
+    const client = createPowergridClient({ fetchImpl: async () => ({ ok: true, status: 200, text: async () => AOC_HTML }) });
+    const res = await client.results({ page: 1 });
+    assert.deepEqual(res.content, []);
+  });
+
+  it('throws SourceError when AOC listing has no rows', async () => {
+    const client = createPowergridClient({
+      fetchImpl: async () => ({ ok: true, status: 200, text: async () => '<table><tbody></tbody></table>' }),
+    });
+    await assert.rejects(() => client.results({ page: 0 }), /no parseable rows/);
+  });
+
+  it('feeds through normalizeCpppAward to produce a valid award record', async () => {
+    const fetchImpl = async (url) => ({
+      ok: true, status: 200,
+      text: async () => (url.includes('aoc-details') ? AOC_DETAIL_HTML : AOC_HTML),
+    });
+    const client = createPowergridClient({ fetchImpl, fetchDetails: true, requestDelayMs: 0 });
+    const res = await client.results({ page: 0 });
+    const dto = res.content[0];
+    const { record, problems } = normalizeCpppAward(dto);
+    assert.deepEqual(problems, []);
+    assert.equal(record.sourceId, 'aoc-bbb11111-2222-3333-4444-555566667777');
+    assert.equal(record.winnerName, 'AK Fiber Solutions Private Limited');
+    assert.equal(Number(record.awardedValue), 239976);
+    assert.equal(record.bidderCount, 5);
+    assert.ok(record.awardDate instanceof Date);
+    assert.equal(record.sourcePortal, 'powergrid');
+    assert.ok(record.completionPeriodDays > 100, 'half year ~ 180 days');
   });
 });

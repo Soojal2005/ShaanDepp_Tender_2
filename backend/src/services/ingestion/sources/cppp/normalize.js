@@ -284,7 +284,7 @@ function baseRecord(dto, { sourceId, title, deadline, emd, documents, city }) {
     prebidDate: toCpppDate(dto.prebidDate),
     submissionDeadline: deadline,
     openingDate: toCpppDate(dto.openingDate),
-    status: statusFrom(null, deadline),
+    status: statusFrom(dto.rawStatus ?? null, deadline),
     hasBoq: false,
     hasDocuments: documents.length > 0,
     boqItems: [],

@@ -50,6 +50,7 @@ const COLUMNS = {
     { key: 'bidderCount', header: 'Bidders', type: 'count', example: 6 },
     { key: 'qualifiedCount', header: 'Technically qualified', type: 'count', example: 4 },
     { key: 'awardDate', header: 'Award date', type: 'date', example: '15/12/2026' },
+    { key: 'completionPeriodDays', header: 'Completion period (days)', type: 'count', example: 180 },
     { key: 'workOrderRef', header: 'Work order reference', example: 'WO/2026/778' },
     { key: 'itemName', header: 'Item', example: 'Building work' },
     { key: 'unit', header: 'Unit', example: 'sq.m' },
@@ -171,6 +172,8 @@ function toRecord(kind, values) {
     rateStatus: values.l1Amount ? 'present' : 'not_published', itemName: values.itemName, unit: values.unit,
     unitRate: values.unitRate, bidderCount: values.bidderCount, qualifiedCount: values.qualifiedCount,
     awardDate: values.awardDate, workOrderRef: values.workOrderRef, sourcePortal: 'Excel upload',
+    completionPeriodDays: Number.isInteger(values.completionPeriodDays) && values.completionPeriodDays > 0
+      ? values.completionPeriodDays : null,
     bidders: [
       ...(values.winnerName ? [{ name: values.winnerName, amount: values.l1Amount, rank: 1, technicallyQualified: true, isL1: true }] : []),
       ...(values.l2BidderName ? [{ name: values.l2BidderName, amount: values.l2Amount, rank: 2, technicallyQualified: true, isL1: false }] : []),

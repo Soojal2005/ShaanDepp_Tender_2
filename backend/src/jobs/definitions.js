@@ -361,7 +361,7 @@ export function createJobs(db, deps = {}) {
 
     'crawl-gepnic-results': {
       label: 'Government portal results crawl (AOC)',
-      description: 'Reads Award-of-Contract (AOC) data from GePNIC portals using the nggepnic JSON API. For each portal, finds closed tenders with a stored workItemId and calls the captcha-free get-aoc-summary endpoint. Never solves a captcha. Also falls back to the browser AOC flow for portals where the nggepnic path finds nothing.',
+      description: 'Reads Award-of-Contract (AOC) data from GePNIC portals (nggepnic JSON) and POWERGRID (public AOC listing with winner names, contract values and bidder counts). Never solves a captcha.',
       enabled: Boolean(crawler.enabled && crawler.results?.enabled),
       catchUp: true,
       intervalMinutes: resultsIntervalMinutes,
@@ -451,8 +451,36 @@ export function createJobs(db, deps = {}) {
             out.push({ portal: portal.id, engine: 'browser', status: 'failed', error });
           }
         }
+
+        // POWERGRID AOC: the public listing at view-published-aoc.aspx carries
+        // winner names, contract values, and bidder counts — richer than any
+        // NIC portal's captcha-free AOC endpoint. No workItemIds needed.
+        const pgPortal = portals.find((p) => p.adapter === 'powergrid');
+        if (pgPortal && (!only || only === pgPortal.id)) {
+          if (out.length) await sleep(gap);
+          const pgClient = makeCrawlerClient(pgPortal, {
+            fetchDetails: true,
+            maxDetails: maxAocPerPortal,
+          });
+          const normalize = (dto) => {
+            const result = normalizeCpppAward(dto);
+            if (dto.tenderGuid) result.record.sourceTenderRef = dto.tenderGuid;
+            return result;
+          };
+          let r = null;
+          let error = null;
+          try { r = await runIngestion(db, { providerId: pgPortal.id, kind: 'results', trigger: 'schedule', client: pgClient, normalize }); }
+          catch (err) { error = err.message; log.warn('powergrid aoc crawl error', { error: err.message }); }
+          if (r) {
+            inserted += r.inserted; updated += r.updated;
+            out.push({ portal: pgPortal.id, engine: 'powergrid-aoc', status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors, note: r.warnings?.[0] ?? null });
+          } else {
+            out.push({ portal: pgPortal.id, engine: 'powergrid-aoc', status: 'failed', error });
+          }
+        }
+
         const failed = out.filter((r) => r.status === 'failed').length;
-        return { portals: targets.length, failed, inserted, updated, activity: inserted + updated, results: out };
+        return { portals: targets.length + (pgPortal && (!only || only === pgPortal.id) ? 1 : 0), failed, inserted, updated, activity: inserted + updated, results: out };
       },
     },
 

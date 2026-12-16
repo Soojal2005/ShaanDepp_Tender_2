@@ -40,6 +40,7 @@ export function parseCpwdRows(html, { baseUrl = 'https://etender.cpwd.gov.in', s
     const tenderId = cleanText($(tds[0]).text());
     if (!tenderId || !/^\d{3,}$/.test(tenderId) || byId.has(tenderId)) return;
     const office = cleanText($(tds[3]).text());
+    const statusText = tds.length > 8 ? cleanText($(tds[8]).text()) : null;
     byId.set(tenderId, {
       tenderId,
       refNo: cleanText($(tds[1]).text()),
@@ -50,6 +51,7 @@ export function parseCpwdRows(html, { baseUrl = 'https://etender.cpwd.gov.in', s
       emdAmount: cleanText($(tds[5]).text()),     // "₹36,348" -> toMoney
       closingDate: cleanText($(tds[6]).text()),   // "28/11/2026 15:00"
       openingDate: cleanText($(tds[7]).text()),
+      rawStatus: statusText,
       detailUrl: `${root}/tenderAwardedDetails.html`,
       state,
     });
