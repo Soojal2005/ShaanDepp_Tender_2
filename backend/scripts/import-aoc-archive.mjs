@@ -189,6 +189,12 @@ async function run() {
     if (!batch.length) return;
     try {
       await client.query('BEGIN');
+      // SET LOCAL binds to this transaction. We do it inside BEGIN because
+      // Supabase's connection string can be a transaction-mode pooler, where
+      // SET SESSION does NOT persist across BEGIN boundaries (each transaction
+      // can land on a different backend). Inside one transaction the backend
+      // is pinned, so SET LOCAL reliably satisfies the RLS WITH CHECK clause.
+      await client.query(`SET LOCAL app.actor_scope = 'system'`);
       for (const rec of batch) {
         await client.query(upsertSql, [
           PROVIDER, rec.sourceId, rec.tenderRef, rec.sourceTenderRef, rec.title,
@@ -207,13 +213,6 @@ async function run() {
     }
     batch = [];
   };
-
-  // Every session must declare its actor scope before writes — the RLS
-  // policies on historical_awards gate INSERT/UPDATE on
-  // current_setting('app.actor_scope') being 'staff' or 'system'
-  // (see backend/migrations/002_rls.sql → is_privileged()). Set once
-  // for the whole import; the single client we hold keeps this setting.
-  await client.query(`SELECT set_config('app.actor_scope', 'system', false)`);
 
   let rowCount = 0;
   for (const row of stmt.iterate()) {
