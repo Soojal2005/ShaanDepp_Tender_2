@@ -441,6 +441,13 @@ export default {
     colTenders: 'Tenders (12m)', colCategories: 'Categories',
     empty: 'Not enough historical data to generate forecasts yet. Forecasts improve as more tender cycles are recorded.',
     premium: 'Tender forecasts are available on premium plans.',
+    scopeRenewals: 'Renewal leads', scopeRenewalsHint: 'Contracts nearing expiry — likely to be re-tendered soon.',
+    renewalsEmpty: 'No renewal leads found. Renewal leads appear once award records with completion periods are imported.',
+    renewalKpiTotal: 'Expiring contracts', renewalKpi30d: 'Next 30 days', renewalKpi60d: 'Next 60 days', renewalKpiValue: 'Total contract value',
+    renewalLeadsTitle: 'Upcoming renewal leads', renewalLeadsSub: 'Contracts expiring soon based on award date and completion period — high probability of a fresh tender.',
+    renewalDeptTitle: 'Top departments by expiring contracts',
+    colWinner: 'Last winner', colAwardValue: 'Contract value', colExpiry: 'Expiry', colExpiring: 'Expiring',
+    expired: 'Expired',
   },
 
   reports: {

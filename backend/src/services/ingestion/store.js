@@ -50,10 +50,17 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
        -- so keep what we already captured (same rule as the money fields below).
        -- source_url doubles as the "already detailed" marker for the back-fill.
        source_url = COALESCE(EXCLUDED.source_url, tenders.source_url), tender_no = EXCLUDED.tender_no, title = EXCLUDED.title,
-       description = EXCLUDED.description, department = EXCLUDED.department, department_id = EXCLUDED.department_id,
+       -- $35 marks a record built from a listing row alone, with no detail page or
+       -- reply behind it: its blanks mean "not looked up", not "withdrawn".
+       description = CASE WHEN $35::boolean THEN tenders.description ELSE EXCLUDED.description END,
+       department = EXCLUDED.department, department_id = EXCLUDED.department_id,
        category = COALESCE(EXCLUDED.category, tenders.category), category_id = COALESCE(EXCLUDED.category_id, tenders.category_id), state = EXCLUDED.state,
-       state_id = EXCLUDED.state_id, city = EXCLUDED.city, city_id = EXCLUDED.city_id,
-       org_type = EXCLUDED.org_type, tender_type = COALESCE(EXCLUDED.tender_type, tenders.tender_type),
+       state_id = EXCLUDED.state_id,
+       city = CASE WHEN $35::boolean THEN COALESCE(EXCLUDED.city, tenders.city) ELSE EXCLUDED.city END,
+       city_id = CASE WHEN $35::boolean THEN COALESCE(EXCLUDED.city_id, tenders.city_id) ELSE EXCLUDED.city_id END,
+       org_type = EXCLUDED.org_type,
+       tender_type = CASE WHEN $35::boolean THEN COALESCE(tenders.tender_type, EXCLUDED.tender_type)
+                          ELSE COALESCE(EXCLUDED.tender_type, tenders.tender_type) END,
        -- Money fields can be back-filled from the tender PDF (see services/enrichment).
        -- A later crawl that doesn't carry the amount must not erase what we found,
        -- so keep the existing value when the incoming one is NULL.
@@ -62,9 +69,12 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
        emd_status = CASE WHEN EXCLUDED.emd_amount IS NULL AND tenders.emd_amount IS NOT NULL
                          THEN tenders.emd_status ELSE EXCLUDED.emd_status END,
        tender_fee = COALESCE(EXCLUDED.tender_fee, tenders.tender_fee),
-       publish_date = EXCLUDED.publish_date, prebid_date = EXCLUDED.prebid_date,
+       publish_date = EXCLUDED.publish_date,
+       prebid_date = CASE WHEN $35::boolean THEN COALESCE(EXCLUDED.prebid_date, tenders.prebid_date) ELSE EXCLUDED.prebid_date END,
        submission_deadline = EXCLUDED.submission_deadline, opening_date = EXCLUDED.opening_date,
-       status = EXCLUDED.status, has_boq = EXCLUDED.has_boq, has_documents = EXCLUDED.has_documents,
+       status = EXCLUDED.status,
+       has_boq = EXCLUDED.has_boq OR ($35::boolean AND tenders.has_boq),
+       has_documents = EXCLUDED.has_documents OR ($35::boolean AND tenders.has_documents),
        -- Terms come either from the detail page (GePNIC) or from the bid PDF
        -- (services/enrichment), so a listing-only crawl carries NULL for them
        -- and must not erase what was captured — same rule as the money fields.
@@ -86,7 +96,7 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
       rec.orgType, rec.tenderType, rec.estimatedValue, rec.emdAmount, rec.emdStatus, rec.tenderFee,
       rec.publishDate, rec.prebidDate, rec.submissionDeadline, rec.openingDate, rec.status,
       rec.hasBoq, rec.hasDocuments, rec.eligibilitySummary, rec.paymentTerms, rec.deliveryTerms, rec.penaltyTerms,
-      rec.boqText, rec.checksum, rec.workItemId ?? null,
+      rec.boqText, rec.checksum, rec.workItemId ?? null, rec.listingOnly === true,
     ]
   );
   if (!row) return 'skipped';
@@ -96,7 +106,9 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
   // carry neither documents nor BOQ lines, and over thousands of records these
   // two statements were the bulk of the write cost.
   const replacing = !row.inserted;
-  if (replacing) await q.query('DELETE FROM tender_documents WHERE tender_id = $1', [row.id]);
+  if (replacing && !(rec.listingOnly && !rec.documents.length)) {
+    await q.query('DELETE FROM tender_documents WHERE tender_id = $1', [row.id]);
+  }
   for (const d of rec.documents) {
     await q.query(
       'INSERT INTO tender_documents (tender_id, name, doc_type, url, external_id, size_label) VALUES ($1,$2,$3,$4,$5,$6)',
@@ -112,7 +124,9 @@ export async function upsertTender(q, providerId, rec, index, raw = null) {
     await upsertCorrigendum(q, row.id, c);
   }
 
-  if (replacing) await q.query('DELETE FROM tender_boq_items WHERE tender_id = $1', [row.id]);
+  if (replacing && !(rec.listingOnly && !rec.boqItems.length)) {
+    await q.query('DELETE FROM tender_boq_items WHERE tender_id = $1', [row.id]);
+  }
   for (const i of rec.boqItems) {
     await q.query(
       `INSERT INTO tender_boq_items (tender_id, item_code, item_name, quantity, unit, estimated_rate, total_amount)
@@ -147,8 +161,9 @@ export async function upsertAward(q, providerId, rec, index, raw = null) {
        (provider, source_id, tender_id, tender_ref, source_tender_ref, tender_title,
         department, department_id, category, category_id, state, state_id, city,
         estimated_value, awarded_value, winner_name, l1_amount, l2_bidder_name, l2_amount, rate_status,
-        item_name, unit, unit_rate, bidder_count, qualified_count, award_date, work_order_ref, source_portal)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+        item_name, unit, unit_rate, bidder_count, qualified_count, award_date, work_order_ref, source_portal,
+        completion_period_days, source_data_origin)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
      ON CONFLICT (provider, source_id) DO UPDATE SET
        tender_id = EXCLUDED.tender_id, tender_ref = EXCLUDED.tender_ref, source_tender_ref = EXCLUDED.source_tender_ref,
        tender_title = EXCLUDED.tender_title, department = EXCLUDED.department, department_id = EXCLUDED.department_id,
@@ -158,7 +173,8 @@ export async function upsertAward(q, providerId, rec, index, raw = null) {
        l2_bidder_name = EXCLUDED.l2_bidder_name, l2_amount = EXCLUDED.l2_amount, rate_status = EXCLUDED.rate_status,
        item_name = EXCLUDED.item_name, unit = EXCLUDED.unit, unit_rate = EXCLUDED.unit_rate,
        bidder_count = EXCLUDED.bidder_count, qualified_count = EXCLUDED.qualified_count,
-       award_date = EXCLUDED.award_date, work_order_ref = EXCLUDED.work_order_ref, source_portal = EXCLUDED.source_portal
+       award_date = EXCLUDED.award_date, work_order_ref = EXCLUDED.work_order_ref, source_portal = EXCLUDED.source_portal,
+       completion_period_days = COALESCE(EXCLUDED.completion_period_days, historical_awards.completion_period_days)
      RETURNING id, (xmax = 0) AS inserted`,
     [
       providerId, rec.sourceId, tender?.id ?? null, rec.tenderRef, rec.sourceTenderRef, rec.title,
@@ -168,6 +184,7 @@ export async function upsertAward(q, providerId, rec, index, raw = null) {
       rec.estimatedValue ?? tender?.estimated_value ?? null, rec.awardedValue, rec.winnerName, rec.l1Amount,
       rec.l2BidderName, rec.l2Amount, rec.rateStatus, rec.itemName, rec.unit, rec.unitRate,
       rec.bidderCount, rec.qualifiedCount, isoDate(rec.awardDate), rec.workOrderRef, rec.sourcePortal,
+      rec.completionPeriodDays ?? null, rec.sourceDataOrigin ?? 'crawler',
     ]
   );
 

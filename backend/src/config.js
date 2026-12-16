@@ -143,6 +143,14 @@ const schema = z.object({
   // of them per portal per run, so the extra cost stays bounded.
   CRAWLER_FETCH_DETAILS: boolDefaultOn,
   CRAWLER_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
+  // NextGen GePNIC JSON engine (see sources/cppp/nggepnic.js). The NIC portals
+  // moved to an Angular SPA in Nov 2026 and the browser engine can no longer read
+  // their listing; the SPA's own org-wise listing + detail endpoints need no
+  // captcha (verified live 14 Dec 2026), so they are tried first and the browser
+  // engine stays as the fallback for any portal that has not migrated.
+  CRAWLER_NGGEPNIC: boolDefaultOn,
+  // Wall-clock budget for one portal's listing walk (the runner's stale-run guard is 30 min).
+  CRAWLER_NGGEPNIC_MAX_RUN_MS: z.coerce.number().int().min(60_000).default(20 * 60_000),
 
   // Award-of-Contract (tender results) crawl. Two paths:
   //
@@ -424,6 +432,10 @@ function load(env) {
       fetchDetails: c.CRAWLER_FETCH_DETAILS,
       maxPages: c.CRAWLER_MAX_PAGES,
       timeoutMs: c.CRAWLER_TIMEOUT_MS,
+      nggepnic: Object.freeze({
+        enabled: c.CRAWLER_NGGEPNIC,
+        maxRunMs: c.CRAWLER_NGGEPNIC_MAX_RUN_MS,
+      }),
       results: Object.freeze({
         enabled: c.CRAWLER_RESULTS_ENABLED,
         intervalMinutes: c.CRAWL_RESULTS_INTERVAL_MINUTES,

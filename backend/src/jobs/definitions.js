@@ -68,6 +68,8 @@ export function createJobs(db, deps = {}) {
     prune = config.prune,
     gem = config.gem,
     makeGemClient = createGemClient,
+    // NextGen GePNIC JSON client (tests inject a fake; a plain fake never opens the network).
+    makeNggepnicClient = createNggepnicClient,
     // Compute + cache the GeM award-activity snapshot (tests inject a fake).
     refreshGemActivity = refreshGemAwardActivity,
     // PDF enrichment step of the GeM job (tests inject a fake).
@@ -119,7 +121,7 @@ export function createJobs(db, deps = {}) {
 
     'crawl-gepnic': {
       label: 'Government portal crawl (GePNIC)',
-      description: 'Scrapes the captcha-free "Tenders by Closing Date" listing from every enabled government portal (CPPP + state portals on NIC GePNIC).',
+      description: 'Reads the live tender listing from every enabled government portal (CPPP + state and PSU portals on NIC GePNIC): the portal\'s own captcha-free JSON listing on NextGen portals (also records each tender\'s workItemId for the results crawl), the browser listing on any portal that has not migrated.',
       enabled: crawler.enabled,
       // Recover a missed crawl after a cold start (see scheduler catch-up).
       catchUp: true,
@@ -135,13 +137,39 @@ export function createJobs(db, deps = {}) {
         // These portals are slow and occasionally time out, so retry a portal once
         // before giving up, and pace between portals to stay polite.
         const crawlOnce = async (portal) => {
+          // NextGen GePNIC first. The browser engine cannot read a migrated portal at
+          // all, whereas the portal's own JSON listing needs no captcha and also
+          // hands us each tender's workItemId (the key the results crawl needs).
+          // A portal that does not serve it (not migrated, or a bespoke adapter)
+          // falls through to the engine it used before.
+          let nggClient = null;
+          if (crawler.nggepnic?.enabled && !portal.adapter) {
+            const known = crawler.fetchDetails
+              ? await db.withContext(SYSTEM, (q) => q.many(
+                `SELECT source_id FROM tenders WHERE provider_id = $1
+                   AND (submission_deadline < now() OR eligibility_summary IS NOT NULL OR payment_terms IS NOT NULL)`,
+                [portal.id]))
+              : [];
+            const candidate = makeNggepnicClient({
+              baseUrl: portal.baseUrl,
+              state: portal.state,
+              fetchDetails: crawler.fetchDetails,
+              maxDetails: crawler.maxDetails,
+              knownSourceIds: new Set(known.map((r) => r.source_id)),
+              maxRunMs: crawler.nggepnic.maxRunMs,
+              requestDelayMs: crawler.requestDelayMs,
+              timeoutMs: crawler.timeoutMs,
+              userAgent: crawler.userAgent,
+            });
+            if (await candidate.supported()) nggClient = candidate;
+          }
           // When detail-capture is on, fetch detail pages for tenders still missing
           // them: brand-new tenders AND open tenders crawled before (back-fill of the
           // money/category fields). Skip tenders already detailed (source_url set) or
           // already closed, so no run re-walks finished work; capped per run. Only
           // GePNIC portals do this — the custom adapters ignore these options.
           let extra = {};
-          if (crawler.fetchDetails && (!portal.adapter || DETAIL_ADAPTERS.has(portal.adapter))) {
+          if (!nggClient && crawler.fetchDetails && (!portal.adapter || DETAIL_ADAPTERS.has(portal.adapter))) {
             // What counts as "already detailed" differs by portal. GePNIC has no
             // stable per-tender URL, so a stored source_url means its detail page
             // was read. The bespoke adapters build a per-tender source_url from
@@ -170,7 +198,7 @@ export function createJobs(db, deps = {}) {
               [portal.id]));
             extra = { fetchDetails: true, maxDetails: crawler.maxDetails, knownSourceIds: new Set(done.map((r) => r.source_id)) };
           }
-          const client = makeCrawlerClient(portal, extra);
+          const client = nggClient ?? makeCrawlerClient(portal, extra);
           const normalize = (dto) => normalizeCpppTender(portal.state ? { state: portal.state, ...dto } : dto);
           const result = await runIngestion(db, { providerId: portal.id, kind: 'tenders', trigger: 'schedule', client, normalize });
 
@@ -192,6 +220,7 @@ export function createJobs(db, deps = {}) {
             log.info('corrigenda stored', { portal: portal.id, ...stored });
             result.corrigenda = stored;
           }
+          result.engine = nggClient ? 'nggepnic' : 'browser';
           return result;
         };
         for (const portal of targets) {
@@ -202,7 +231,7 @@ export function createJobs(db, deps = {}) {
             try { r = await crawlOnce(portal); error = null; }
             catch (err) { error = err.message; r = null; log.warn('portal crawl error', { portal: portal.id, attempt, error: err.message }); }
           }
-          if (r) { inserted += r.inserted; updated += r.updated; results.push({ portal: portal.id, status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors }); }
+          if (r) { inserted += r.inserted; updated += r.updated; results.push({ portal: portal.id, engine: r.engine, status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors }); }
           else results.push({ portal: portal.id, status: 'failed', error });
           await sleep(gap);
         }
@@ -350,34 +379,48 @@ export function createJobs(db, deps = {}) {
           const portal = targets[i];
           if (i) await sleep(gap);
 
-          // nggepnic path: find closed tenders with a workItemId that have no
-          // award yet, then fetch AOC via the captcha-free JSON endpoint.
+          // nggepnic path: closed tenders whose workItemId we captured while they
+          // were open, and that have no award stored. Awards appear weeks after a
+          // tender closes, so each is re-asked at most every 4 days (aoc_checked_at)
+          // for 150 days, newest-unchecked first; otherwise the same unawarded
+          // tenders would use up the cap on every run.
           const closed = await db.withContext(SYSTEM, (q) => q.many(
             `SELECT t.work_item_id FROM tenders t
               WHERE t.provider_id = $1
                 AND t.work_item_id IS NOT NULL
                 AND t.submission_deadline < now()
+                AND t.submission_deadline > now() - interval '150 days'
+                AND (t.aoc_checked_at IS NULL OR t.aoc_checked_at < now() - interval '4 days')
                 AND NOT EXISTS (
                   SELECT 1 FROM historical_awards a
                    WHERE a.provider = $1 AND a.source_tender_ref = t.source_id
                 )
-              ORDER BY t.submission_deadline DESC
+              ORDER BY t.aoc_checked_at NULLS FIRST, t.submission_deadline DESC
               LIMIT $2`,
             [portal.id, maxAocPerPortal]
           ));
 
           if (closed.length) {
-            const nggClient = createNggepnicClient({
+            const nggClient = makeNggepnicClient({
               baseUrl: portal.baseUrl,
               state: portal.state,
               workItemIds: closed.map((r) => r.work_item_id),
               maxAocFetches: maxAocPerPortal,
+              requestDelayMs: crawler.requestDelayMs,
+              timeoutMs: crawler.timeoutMs,
+              userAgent: crawler.userAgent,
             });
             const normalize = (dto) => normalizeCpppAward(portal.state ? { state: portal.state, ...dto } : dto);
             let r = null;
             let error = null;
             try { r = await runIngestion(db, { providerId: portal.id, kind: 'results', trigger: 'schedule', client: nggClient, normalize }); }
             catch (err) { error = err.message; log.warn('nggepnic results crawl error', { portal: portal.id, error: err.message }); }
+            const asked = nggClient.checkedWorkItemIds?.() ?? [];
+            if (asked.length) {
+              await db.withContext(SYSTEM, (q) => q.query(
+                `UPDATE tenders SET aoc_checked_at = now() WHERE provider_id = $1 AND work_item_id = ANY($2::text[])`,
+                [portal.id, asked]));
+            }
             if (r) {
               inserted += r.inserted; updated += r.updated;
               out.push({ portal: portal.id, engine: 'nggepnic', status: r.status, inserted: r.inserted, updated: r.updated, errors: r.errors, candidates: closed.length, note: r.warnings?.[0] ?? null });

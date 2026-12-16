@@ -66,7 +66,9 @@ export function normalizeGemAward(bid) {
       unitRate: null,
       bidderCount: null,
       qualifiedCount: null,
-      awardDate: endDate,
+      // endDate is the bid CLOSING date, not the award date. The actual
+      // award date is login-gated on GeM and not available publicly.
+      awardDate: null,
       workOrderRef: null,
       sourcePortal: 'gem',
       bidders: [],

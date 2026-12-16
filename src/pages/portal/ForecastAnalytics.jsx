@@ -5,7 +5,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
-  CalendarClock, Layers, Repeat, TrendingUp,
+  CalendarClock, Clock, Layers, Repeat, RotateCcw, TrendingUp,
 } from 'lucide-react';
 import { Badge, Card, Empty, ErrorNote, Loading } from '../../components/ui.jsx';
 import { useI18n } from '../../i18n/index.jsx';
@@ -48,14 +48,94 @@ function ScopeToggle({ scope, setScope, t }) {
   return (
     <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', margin: '0 0 12px' }}>
       <div role="tablist" aria-label={t('forecast.tabForecast')} style={{ display: 'inline-flex', gap: 6 }}>
-        {[['market', t('analytics.scopeMarket')], ['interest', t('analytics.scopeInterest')]].map(([key, label]) => (
+        {[
+          ['market', t('analytics.scopeMarket')],
+          ['interest', t('analytics.scopeInterest')],
+          ['renewals', t('forecast.scopeRenewals')],
+        ].map(([key, label]) => (
           <button key={key} type="button" role="tab" aria-selected={scope === key}
             className={`btn btn-sm ${scope === key ? 'btn-primary' : 'btn-outline'}`}
             onClick={() => setScope(key)}>{label}</button>
         ))}
       </div>
-      <span className="cell-sub">{scope === 'interest' ? t('analytics.scopeHintInterest') : t('analytics.scopeHintMarket')}</span>
+      <span className="cell-sub">
+        {scope === 'interest' ? t('analytics.scopeHintInterest')
+          : scope === 'renewals' ? t('forecast.scopeRenewalsHint')
+          : t('analytics.scopeHintMarket')}
+      </span>
     </div>
+  );
+}
+
+function RenewalLeadsView({ t, lang }) {
+  const data = useAsync(() => api.get('/reports/analytics/renewals'), []);
+  const d = data.data;
+
+  if (data.loading && !d) return <Loading label={t('common.loading')} />;
+  if (data.error) return <ErrorNote error={data.error} onRetry={data.reload} retryLabel={t('common.retry')} />;
+  if (!d?.leads?.length) return <Card><Empty title={t('forecast.renewalsEmpty')} /></Card>;
+
+  const k = d.kpi || {};
+  return (
+    <>
+      <div className="kpi-cards-grid">
+        <Kpi icon={RotateCcw} tone="blue" value={formatNumber(k.totalLeads, lang)}
+          label={t('forecast.renewalKpiTotal')} />
+        <Kpi icon={Clock} tone="amber" value={formatNumber(k.expiringNext30d, lang)}
+          label={t('forecast.renewalKpi30d')} />
+        <Kpi icon={CalendarClock} tone="green" value={formatNumber(k.expiringNext60d, lang)}
+          label={t('forecast.renewalKpi60d')} />
+        <Kpi icon={Layers} tone="purple" value={formatInr(k.totalValue, '-')}
+          label={t('forecast.renewalKpiValue')} />
+      </div>
+
+      <Card title={t('forecast.renewalLeadsTitle')} flush>
+        <p className="cell-sub" style={{ padding: '2px 20px 0' }}>{t('forecast.renewalLeadsSub')}</p>
+        <div className="table-wrap"><table className="table">
+          <thead><tr>
+            <th>{t('forecast.colDept')}</th>
+            <th>{t('results.title')}</th>
+            <th>{t('forecast.colWinner')}</th>
+            <th className="num">{t('forecast.colAwardValue')}</th>
+            <th>{t('forecast.colExpiry')}</th>
+            <th>{t('forecast.colConfidence')}</th>
+          </tr></thead>
+          <tbody>{d.leads.map((lead) => (
+            <tr key={lead.id}>
+              <td className="cell-title" style={{ maxWidth: 200 }}>{lead.department || '-'}</td>
+              <td className="cell-title" style={{ maxWidth: 300 }}>{lead.title}</td>
+              <td>{lead.winnerName || '-'}</td>
+              <td className="num">{lead.awardedValue ? formatInr(lead.awardedValue) : '-'}</td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                {lead.isOverdue
+                  ? <Badge tone="red">{t('forecast.expired')}</Badge>
+                  : lead.daysUntilExpiry <= 30
+                    ? <Badge tone="amber">{t('forecast.daysAway', { n: lead.daysUntilExpiry })}</Badge>
+                    : formatDate(lead.expiryDate, lang)}
+              </td>
+              <td><ConfidenceBadge confidence={lead.confidence} t={t} /></td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      </Card>
+
+      {d.topDepartments?.length > 0 && (
+        <Card title={t('forecast.renewalDeptTitle')} flush>
+          <div className="table-wrap"><table className="table">
+            <thead><tr>
+              <th>{t('forecast.colDept')}</th>
+              <th className="num">{t('forecast.colExpiring')}</th>
+            </tr></thead>
+            <tbody>{d.topDepartments.map((dept) => (
+              <tr key={dept.department}>
+                <td className="cell-title">{dept.department}</td>
+                <td className="num">{dept.count}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        </Card>
+      )}
+    </>
   );
 }
 
@@ -114,11 +194,13 @@ export default function ForecastAnalytics() {
   const { t, lang } = useI18n();
   const [scope, setScope] = useState('market');
   const data = useAsync(
-    () => api.get(`/reports/analytics/forecast${scope === 'interest' ? '?scope=interest' : ''}`),
+    () => scope === 'renewals' ? null : api.get(`/reports/analytics/forecast${scope === 'interest' ? '?scope=interest' : ''}`),
     [scope],
   );
   const d = data.data;
   const toggle = <ScopeToggle scope={scope} setScope={setScope} t={t} />;
+
+  if (scope === 'renewals') return <>{toggle}<RenewalLeadsView t={t} lang={lang} /></>;
 
   if (data.loading && !d) return <>{toggle}<Loading label={t('common.loading')} /></>;
   if (data.error) return <>{toggle}<ErrorNote error={data.error} onRetry={data.reload} retryLabel={t('common.retry')} /></>;

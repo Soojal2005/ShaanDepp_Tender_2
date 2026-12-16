@@ -1,310 +1,374 @@
 /**
- * JSON API client for the NextGen GePNIC ("nggepnic") portals.
+ * JSON client for the NextGen GePNIC ("nggepnic") portals.
  *
- * Since ~Nov 2026, all NIC e-procurement portals (CPPP, state portals) migrated
- * to an Angular SPA ("NextGen") backed by `/nggepnic_home_service`. The old
- * Tapestry server-rendered pages are gone; the browser-based Playwright crawler
- * still works for the captcha-free active-tender listing but cannot read the
- * results pages (captcha-gated in the UI).
+ * In Nov 2026 the NIC portals (CPPP, state and PSU portals) moved to an Angular
+ * single-page app. The server-rendered "Tenders by Closing Date" page the browser
+ * engine read is gone, so every browser crawl of those portals fails. The SPA is
+ * a thin client over a JSON service at /nggepnic_home_service; the public pages
+ * call it anonymously, with no cookie and no captcha. This client makes the same
+ * calls a visitor's browser makes, under our own honest User-Agent.
  *
- * This module talks to the JSON endpoints DIRECTLY — no browser, no captcha for
- * the operations we need. Verified endpoints (reclaimchennai/tenders PORTAL.md,
- * abhasdudeja/tender-watcher PR#1, 2026-12-07):
+ * Verified live on 14 Dec 2026 against eprocure.gov.in, etender.up.nic.in,
+ * mptenders.gov.in and wbtenders.gov.in, and against the SPA's own page code
+ * (request and response field names below are the SPA's, not guesses):
  *
- * CAPTCHA-FREE:
- *   POST /activesearch/get-org-list        — orgs with live tenders ({})
- *   POST /home/front-end-latest-active-tenders-orgwise
- *                                          — org's tenders ({org, limit, offset, isCountRequest})
- *   POST /home/tender-info-details         — full tender detail ({workItemId})
- *   POST /home/tender-details              — tender fields ({workItemId})
- *   POST /home/get-tender-summary-list     — evaluation + award stage ({workItemId})
- *   POST /home/get-aoc-summary             — AOC: winner, value, bids ({workItemId})
+ *   POST /activesearch/get-org-list                       {}
+ *        -> { dropdownList: [{ id, stringValue }] }       organisations with live tenders
+ *   POST /home/front-end-latest-active-tenders-orgwise    { org, limit, offset, isCountRequest }
+ *        -> { tendersCount, frontEndLatestActiveTendersList: [row] }
+ *        limit must be 10, 20 or 50 (anything else is rejected). isCountRequest:true
+ *        also returns the first page, so one request per small organisation.
+ *        row: { tenderId, tenderRefNo, tenderTitle, orgDept, publishDate,
+ *               closingDate, openingDate, workItemId, ... }
+ *   POST /home/tender-info-details                        { workItemId }
+ *        -> { tenderDetails, tenderOtherInfo: { tenderBasicDetails, tenderWorkItemDetails,
+ *             tenderFeeDetails, emdfeeDetails, tenderCriticalDates, nitDocuments, ... } }
+ *   POST /home/get-aoc-summary                            { workItemId }
+ *        -> { tenderDetails, bidsAocList: {contractDate, contractValue, currencyName,
+ *             letterOfAward, ...}, bidsList: [{ tendererName, contractValue, ... }] | null }
+ *        For a tender with no award yet, bidsAocList is {} and bidsList is null.
+ *        An unknown workItemId answers HTTP 500.
  *
- * CAPTCHA-GATED (NOT used here):
- *   POST /activesearch/active-tender-list  — bulk search (needs captcha field)
- *   POST /rightmenu/tender-status-list     — status search (captcha-gated)
- *   POST /download/document/validate       — file download (captcha per file)
- *
- * Strategy: crawl active tenders via the org-wise listing to learn workItemIds,
- * store them alongside the tender; for CLOSED tenders, call get-aoc-summary
- * with the stored workItemId to fetch results without captcha.
+ * Not used, on purpose: /activesearch/results-of-tenders-list and
+ * /rightmenu/tender-list-by-organisation submit a captcha. We never solve one, so
+ * there is no way to LIST closed or awarded tenders. Results therefore work in two
+ * steps: the listing above records each tender's workItemId while it is still
+ * open, and after it closes get-aoc-summary is asked whether it has been awarded.
  */
 import { config } from '../../../../config.js';
 import { log } from '../../../../log.js';
 import { SourceError } from '../../tenderbook.js';
 import { cleanText } from '../../normalize.js';
 
-const DEFAULT_PAGE_SIZE = 50;
 const SERVICE_PATH = '/nggepnic_home_service';
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const PAGE_SIZE = 50; // the portal accepts 10, 20 or 50
+const MAX_CONSECUTIVE_FAILURES = 5;
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const INR = /^(inr|rs\.?|rupees?|indian rupees?)$/i;
+const present = (v) => {
+  const s = cleanText(v);
+  return s && !/^(na|n\/a|nil|none|null|-)$/i.test(s) ? s : null;
+};
+const parseCompletionDays = (v) => {
+  const s = present(v);
+  if (!s) return null;
+  const m = s.match(/(\d+)/);
+  const n = m ? Number(m[1]) : null;
+  return n > 0 && n < 36500 ? n : null;
+};
 
 /**
- * POST a JSON body to a nggepnic endpoint. Retries on transient failures.
- * Unknown workItemId returns HTTP 500 from the portal — treated as "not found".
+ * POST a JSON body. HTTP 400/500 mean "this input was refused / not found" and
+ * return null; network faults, timeouts, 429 and other 5xx are retried, then thrown.
  */
-async function postJson(url, body, { fetchImpl = globalThis.fetch, userAgent, timeoutMs = 30_000, retries = 2, retryDelayMs = 3000 } = {}) {
-  const headers = {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-  };
+async function postJson(url, body, { fetchImpl, userAgent, timeoutMs, retries = 2, retryDelayMs = 3000, sleep = defaultSleep }) {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (userAgent) headers['User-Agent'] = userAgent;
-
+  let lastErr = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt) await sleep(retryDelayMs * attempt);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetchImpl(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: ctrl.signal,
+        method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
       });
-      clearTimeout(timer);
-
-      if (res.status === 500) return null;
-      if (res.status === 400) return null;
-      if (res.status === 429 || res.status >= 500) {
-        if (attempt < retries) continue;
-        throw new SourceError(`nggepnic ${url}: HTTP ${res.status}`);
-      }
-      if (!res.ok) throw new SourceError(`nggepnic ${url}: HTTP ${res.status}`);
-
+      if (res.status === 400 || res.status === 500) return null;
+      if (res.status === 429 || res.status >= 502) { lastErr = new SourceError(`nggepnic ${url}: HTTP ${res.status}`, { status: res.status, retryable: true }); continue; }
+      if (!res.ok) throw new SourceError(`nggepnic ${url}: HTTP ${res.status}`, { status: res.status });
       const text = await res.text();
-      try { return JSON.parse(text); }
-      catch { throw new SourceError(`nggepnic ${url}: invalid JSON`); }
+      try { return JSON.parse(text); } catch { throw new SourceError(`nggepnic ${url}: reply was not JSON`); }
     } catch (err) {
-      clearTimeout(timer);
-      if (err instanceof SourceError) throw err;
-      if (err.name === 'AbortError') {
-        if (attempt < retries) continue;
-        throw new SourceError(`nggepnic ${url}: timeout after ${timeoutMs}ms`);
-      }
-      if (attempt < retries) continue;
-      throw new SourceError(`nggepnic ${url}: ${err.message}`);
+      if (err instanceof SourceError && !err.retryable) throw err;
+      lastErr = err instanceof SourceError ? err : new SourceError(`nggepnic ${url}: ${err.message}`, { retryable: true });
     }
   }
+  throw lastErr;
+}
+
+/** One listing row -> the DTO normalizeCpppTender reads. Pure. */
+export function mapListRow(row, { state = null } = {}) {
+  return {
+    tenderId: cleanText(row?.tenderId),
+    refNo: cleanText(row?.tenderRefNo),
+    title: cleanText(row?.tenderTitle),
+    organisationChain: cleanText(row?.orgDept),
+    publishedDate: cleanText(row?.publishDate),
+    closingDate: cleanText(row?.closingDate),
+    openingDate: cleanText(row?.openingDate),
+    workItemId: cleanText(row?.workItemId),
+    // Cleared once the detail reply is merged in. While set, storing the row
+    // keeps whatever an earlier detail lookup captured (see upsertTender).
+    listingOnly: true,
+    ...(state ? { state } : {}),
+  };
+}
+
+/** tender-info-details reply -> the extra DTO fields the normalizer understands. Pure. */
+export function mapDetail(info) {
+  const o = info?.tenderOtherInfo ?? {};
+  const basic = o.tenderBasicDetails ?? {};
+  const item = o.tenderWorkItemDetails ?? {};
+  const fee = o.tenderFeeDetails ?? {};
+  const emd = o.emdfeeDetails ?? {};
+  const dates = o.tenderCriticalDates ?? {};
+  const documents = [...(o.nitDocuments ?? []), ...(o.workItemDocuments ?? [])]
+    .map((d) => ({
+      name: cleanText(d?.documentName),
+      type: cleanText(d?.documentType) ?? 'Notice inviting tender',
+      sizeLabel: d?.docSize ? `${cleanText(d.docSize)} KB` : null,
+      url: null, // the file itself needs a bidder login or a per-file captcha
+    }))
+    .filter((d) => d.name);
+  return {
+    category: present(basic.tenderCategory),
+    tenderType: present(basic.tenderType),
+    tenderValue: present(item.tenderValue),
+    emdAmount: present(emd.emdAmount),
+    tenderFee: present(fee.tenderFee),
+    workDescription: present(item.workDescription),
+    location: present(item.location),
+    prebidDate: present(item.preBidMeetingDate ?? dates.preBidMeetingDate),
+    preQualification: present(item.preQualDetails),
+    tendererClass: present(item.tenderClass),
+    paymentMode: present(basic.paymentMode),
+    feePayableTo: present(fee.feePayableTo),
+    feePayableAt: present(fee.feePayableAt),
+    feeExemption: present(fee.exemptionAllowed),
+    emdFeeType: present(emd.emdFeeType),
+    emdPercentage: present(emd.emdPercentage),
+    emdPayableTo: present(emd.emdPayableTo),
+    emdPayableAt: present(emd.emdPayableAt),
+    emdExemption: present(emd.emdExemptionAllowed),
+    paymentInstruments: (o.offlinePayments ?? []).map((p) => cleanText(p?.paymentInstrument)).filter(Boolean),
+    periodOfWork: present(item.periodOfWork),
+    bidValidity: present(item.bidValidity),
+    formOfContract: present(basic.formOfContract),
+    contractType: present(item.contractType),
+    bidOpeningPlace: present(item.bidOpeningPlace),
+    docSaleStart: present(dates.docSaleStartDate),
+    docSaleEnd: present(dates.docSaleEndDate),
+    clarificationStart: present(dates.clarificationStartDate),
+    clarificationEnd: present(dates.clarificationEndDate),
+    bidSubmissionStart: present(dates.bidSubStartDate),
+    noOfCovers: present(basic.noOfCovers),
+    withdrawalAllowed: present(basic.isAllowWithdrawl),
+    documents,
+  };
 }
 
 /**
- * Create a nggepnic JSON API client for one portal.
+ * get-aoc-summary reply -> an AOC DTO for normalizeCpppAward, or null when the
+ * tender has not been awarded (or the reply carries no award facts). Pure.
  *
- * Returns a client whose `tenders()` pages through the org-wise listing and
- * whose `results()` fetches AOC for closed tenders whose workItemId is known.
+ * An amount in a non-rupee currency is dropped rather than stored as rupees.
+ */
+export function mapAoc(data, { state = null, sourcePortal = null, workItemId = null } = {}) {
+  if (!data) return null;
+  const t = data.tenderDetails ?? {};
+  const aoc = Array.isArray(data.bidsAocList) ? (data.bidsAocList[0] ?? {}) : (data.bidsAocList ?? {});
+  const awarded = Array.isArray(data.bidsList) ? data.bidsList : [];
+  if (!awarded.length && !present(aoc.contractDate) && !present(aoc.contractValue)) return null;
+
+  const rupees = (currency) => !present(currency) || INR.test(cleanText(currency));
+  const names = awarded.map((b) => cleanText(b?.tendererName)).filter(Boolean);
+  const single = names.length === 1;
+  return {
+    tenderId: cleanText(t.tenderId),
+    refNo: cleanText(t.tenderRefNo),
+    title: cleanText(t.tenderTitle),
+    organisationChain: cleanText(t.orgChain),
+    awardedTo: names.length ? names.join('; ') : null,
+    contractValue: rupees(aoc.currencyName) ? present(aoc.contractValue) : null,
+    awardDate: present(aoc.contractDate),
+    workOrderRef: present(aoc.letterOfAward),
+    completionPeriodDays: parseCompletionDays(aoc.completionPeriod ?? aoc.completionPeriodInDays),
+    sourcePortal,
+    bidders: awarded
+      .map((b, i) => ({
+        name: cleanText(b?.tendererName),
+        amountText: rupees(b?.currencyName) ? present(b?.contractValue) : null,
+        // Several awardees: none is "L1" (that would be a guess).
+        rank: single && i === 0 ? 1 : null,
+      }))
+      .filter((b) => b.name),
+    workItemId,
+    ...(state ? { state } : {}),
+  };
+}
+
+/**
+ * Build a nggepnic client for one portal.
+ *
+ * tenders({ page, size }) streams the org-wise listing of live tenders (with
+ * detail enrichment) and results({ page }) looks up awards for `workItemIds`;
+ * both fit the ingestion runner's client interface.
  *
  * @param {object} opts
- * @param {string} opts.baseUrl  portal base (e.g. https://etender.up.nic.in)
- * @param {string} [opts.state]  the portal's state name, stamped onto rows
- * @param {string[]} [opts.workItemIds]  workItemIds of closed tenders to fetch AOC for
- * @param {number} [opts.maxAocFetches]  cap on AOC lookups per run (default 100)
- * @param {number} [opts.requestDelayMs]  politeness gap between requests
- * @param {number} [opts.timeoutMs]
- * @param {string} [opts.userAgent]
- * @param {typeof fetch} [opts.fetchImpl]
+ * @param {string} opts.baseUrl portal base, e.g. https://etender.up.nic.in
+ * @param {string} [opts.state] stamped onto rows from a state portal
+ * @param {boolean} [opts.fetchDetails] open each tender's detail for money/terms
+ * @param {number} [opts.maxDetails] detail lookups per run
+ * @param {Set<string>} [opts.knownSourceIds] tender ids already detailed (skipped)
+ * @param {string[]} [opts.workItemIds] closed tenders to ask for an award
+ * @param {number} [opts.maxAocFetches] cap on award lookups per run
+ * @param {number} [opts.maxRunMs] wall-clock budget for the listing walk
  */
 export function createNggepnicClient(opts = {}) {
   const {
     baseUrl,
     state = null,
+    fetchDetails = false,
+    maxDetails = 0,
+    knownSourceIds = new Set(),
     workItemIds = [],
     maxAocFetches = 100,
     requestDelayMs = config.crawler?.requestDelayMs ?? 1500,
     timeoutMs = config.crawler?.timeoutMs ?? 30_000,
     userAgent = config.crawler?.userAgent,
+    maxRunMs = config.crawler?.nggepnic?.maxRunMs ?? 20 * 60_000,
+    retryDelayMs = 3000,
     fetchImpl = globalThis.fetch,
-    maxPages = config.crawler?.maxPages ?? 50,
+    now = Date.now,
+    sleep = defaultSleep,
   } = opts;
 
   const base = String(baseUrl).replace(/\/$/, '');
   const svc = `${base}${SERVICE_PATH}`;
-  const fetchOpts = { fetchImpl, userAgent, timeoutMs };
+  const http = { fetchImpl, userAgent, timeoutMs, retryDelayMs, sleep };
+  const startedAt = now();
 
-  let orgsFetched = 0;
-  let tendersFetched = 0;
-  let aocFetched = 0;
-  let aocFound = 0;
+  const stats = {
+    requests: 0, orgs: 0, orgErrors: 0, tenders: 0, detailsFetched: 0,
+    aocChecked: 0, aocFound: 0, cycleComplete: false, stoppedBy: null,
+  };
   let lastRequestAt = 0;
+  let orgs = null;
+  let orgIdx = 0;
+  let cur = null; // { org, offset, count }
+  let done = false;
+  let started = false;
+  let consecutiveFailures = 0;
+  let pendingError = null;
+  const buffer = [];
+  const checked = [];
+  const aocDtos = [];
 
-  const pace = async () => {
-    const wait = Math.max(0, lastRequestAt + requestDelayMs - Date.now());
+  async function call(path, body) {
+    const wait = Math.max(0, lastRequestAt + requestDelayMs - now());
     if (lastRequestAt && wait) await sleep(wait);
-    lastRequestAt = Date.now();
+    lastRequestAt = now();
+    stats.requests++;
+    return postJson(`${svc}${path}`, body, http);
+  }
+
+  async function loadOrgs() {
+    const data = await call('/activesearch/get-org-list', {});
+    if (!Array.isArray(data?.dropdownList)) throw new SourceError(`${base} does not serve the NextGen listing (no organisation list).`);
+    orgs = data.dropdownList.map((o) => cleanText(o?.stringValue)).filter(Boolean);
+    stats.orgs = orgs.length;
+    return orgs;
+  }
+
+  /** True when the portal serves the NextGen JSON service. Never throws. */
+  async function supported() {
+    try { await loadOrgs(); return true; } catch { return false; }
+  }
+
+  const outOfBudget = () => {
+    if (now() - startedAt >= maxRunMs) { stats.stoppedBy = 'time budget'; return true; }
+    return false;
   };
 
-  // ── Active tenders (org-wise listing) ─────────────────────────────────────
-
-  async function listOrgs() {
-    await pace();
-    const data = await postJson(`${svc}/activesearch/get-org-list`, {}, fetchOpts);
-    const list = data?.dropdownList ?? [];
-    orgsFetched = list.length;
-    return list.map((o) => cleanText(o.stringValue)).filter(Boolean);
+  async function enrich(dto) {
+    if (!fetchDetails || !dto.workItemId || stats.detailsFetched >= maxDetails || knownSourceIds.has(dto.tenderId)) return;
+    stats.detailsFetched++;
+    try {
+      const info = await call('/home/tender-info-details', { workItemId: dto.workItemId });
+      if (info) {
+        Object.assign(dto, mapDetail(info), { workItemId: dto.workItemId });
+        delete dto.listingOnly;
+      }
+    } catch (err) {
+      log.warn('nggepnic detail failed', { portal: base, tenderId: dto.tenderId, error: err.message });
+    }
   }
 
-  async function listTendersForOrg(orgName, offset = 0) {
-    await pace();
-    const data = await postJson(`${svc}/home/front-end-latest-active-tenders-orgwise`, {
-      org: orgName,
-      limit: DEFAULT_PAGE_SIZE,
-      offset,
-      isCountRequest: false,
-    }, fetchOpts);
-    return data?.frontEndLatestActiveTendersList ?? [];
+  async function fill(target) {
+    if (!orgs) await loadOrgs();
+    while (buffer.length < target && !done) {
+      if (outOfBudget()) { done = true; break; }
+      if (!cur) {
+        if (orgIdx >= orgs.length) { done = true; stats.cycleComplete = true; break; }
+        cur = { org: orgs[orgIdx++], offset: 0, count: null };
+      }
+      const first = cur.count === null;
+      let data;
+      try {
+        data = await call('/home/front-end-latest-active-tenders-orgwise', {
+          org: cur.org, limit: PAGE_SIZE, offset: cur.offset, isCountRequest: first,
+        });
+        consecutiveFailures = 0;
+      } catch (err) {
+        // One organisation failing must not sink the portal; a dead portal must not be hammered.
+        stats.orgErrors++;
+        log.warn('nggepnic org failed', { portal: base, org: cur.org, error: err.message });
+        cur = null;
+        if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) throw err;
+        continue;
+      }
+      if (!data) { stats.orgErrors++; cur = null; continue; }
+      if (first) cur.count = Number(data.tendersCount) || 0;
+      const rows = data.frontEndLatestActiveTendersList ?? [];
+      for (const row of rows) {
+        const dto = mapListRow(row, { state });
+        if (!dto.tenderId && !dto.refNo) continue;
+        stats.tenders++;
+        await enrich(dto);
+        buffer.push(dto);
+      }
+      cur.offset += PAGE_SIZE;
+      if (!rows.length || cur.offset >= cur.count) cur = null;
+    }
   }
 
-  async function countTendersForOrg(orgName) {
-    await pace();
-    const data = await postJson(`${svc}/home/front-end-latest-active-tenders-orgwise`, {
-      org: orgName,
-      limit: 1,
-      offset: 0,
-      isCountRequest: true,
-    }, fetchOpts);
-    return data?.tendersCount ?? 0;
+  async function tenders({ size = 100 } = {}) {
+    if (pendingError) { const err = pendingError; pendingError = null; throw err; }
+    try {
+      started = true;
+      await fill(size);
+    } catch (err) {
+      // Hand over what was read so it is stored, then fail on the next call.
+      if (!buffer.length) throw err;
+      pendingError = err;
+      done = true;
+    }
+    const content = buffer.splice(0, size);
+    if (done && !buffer.length && !pendingError) log.info('nggepnic pass', { portal: base, ...stats });
+    return { content, totalElements: stats.tenders, totalPages: 0, page: 0 };
   }
 
-  /**
-   * Map a nggepnic active-tender row to a DTO the CPPP normalizer understands.
-   * The org-wise listing returns objects with keys like tenderReferenceNumber,
-   * tenderTitle, organisationName, closingDate, workItemId.
-   */
-  function mapActiveTender(row, orgName) {
-    return {
-      tenderId: cleanText(row.tenderReferenceNumber ?? row.tenderId),
-      refNo: cleanText(row.tenderReferenceNumber ?? row.tenderId),
-      title: cleanText(row.tenderTitle ?? row.workDescription),
-      organisationChain: cleanText(row.organisationName ?? orgName),
-      closingDate: cleanText(row.closingDate ?? row.bidSubmissionEndDate),
-      openingDate: cleanText(row.bidOpeningDate),
-      publishDate: cleanText(row.publishedDate ?? row.tenderPublishedDate),
-      state,
-      workItemId: cleanText(row.workItemId),
-    };
+  async function results({ page = 0 } = {}) {
+    if (page > 0) return { content: [], totalElements: stats.aocFound, totalPages: 1, page };
+    for (const workItemId of workItemIds.slice(0, maxAocFetches)) {
+      try {
+        const data = await call('/home/get-aoc-summary', { workItemId });
+        stats.aocChecked++;
+        checked.push(workItemId);
+        const dto = mapAoc(data, { state, sourcePortal: base, workItemId });
+        if (dto) { aocDtos.push(dto); stats.aocFound++; }
+      } catch (err) {
+        log.warn('nggepnic aoc lookup failed', { portal: base, workItemId, error: err.message });
+      }
+    }
+    return { content: aocDtos, totalElements: stats.aocChecked, totalPages: 1, page: 0 };
   }
-
-  // ── AOC / Results ─────────────────────────────────────────────────────────
-
-  /**
-   * Fetch Award-of-Contract (results) for a single tender by workItemId.
-   * Returns a DTO compatible with normalizeCpppAward, or null if no AOC data.
-   */
-  async function fetchAoc(workItemId) {
-    await pace();
-    const data = await postJson(`${svc}/home/get-aoc-summary`, { workItemId }, fetchOpts);
-    if (!data) return null;
-
-    const tender = data.tenderDetails ?? {};
-    const aocList = data.bidsAocList ?? data.aocDetails ?? [];
-    const bidsList = data.bidsList ?? [];
-
-    if (!aocList.length && !bidsList.length) return null;
-
-    const aoc = aocList[0] ?? {};
-    const bidders = bidsList.map((b, i) => ({
-      name: cleanText(b.bidderName ?? b.companyName ?? b.name),
-      amount: parseFloat(b.bidAmount ?? b.amount) || null,
-      rank: b.rank ?? (i + 1),
-      technicallyQualified: b.technicalEvaluation === 'Qualified' || b.techQualified === true || null,
-    })).filter((b) => b.name);
-
-    return {
-      tenderId: cleanText(tender.tenderReferenceNumber ?? tender.tenderId),
-      refNo: cleanText(tender.tenderReferenceNumber ?? tender.tenderId),
-      title: cleanText(tender.tenderTitle ?? tender.workDescription),
-      organisationChain: cleanText(tender.organisationName),
-      awardedTo: cleanText(aoc.awardedToName ?? aoc.winnerName ?? aoc.bidderName),
-      contractValue: parseFloat(aoc.contractValue ?? aoc.awardedAmount ?? aoc.amount) || null,
-      estimatedValue: parseFloat(tender.estimatedValue ?? tender.tenderValue) || null,
-      awardDate: cleanText(aoc.awardDate ?? aoc.contractDate),
-      state,
-      sourcePortal: base,
-      bidders,
-      bidderCount: bidders.length || bidsList.length || null,
-      workItemId,
-    };
-  }
-
-  /**
-   * Fetch tender summary (evaluation + award status) for extra context.
-   */
-  async function fetchSummary(workItemId) {
-    await pace();
-    return postJson(`${svc}/home/get-tender-summary-list`, { workItemId }, fetchOpts);
-  }
-
-  // ── Client interface (matches the ingestion runner's expectations) ────────
-
-  const collected = [];
-  const aocResults = [];
-  let _corrigenda = [];
 
   return {
-    /**
-     * Active tenders: pages through orgs, returning DTOs in a batch shape the
-     * ingestion runner understands.
-     */
-    async tenders({ page = 0 } = {}) {
-      if (page > 0) return { content: [], totalElements: tendersFetched };
-
-      const orgs = await listOrgs();
-      log.info('nggepnic orgs', { portal: base, count: orgs.length });
-
-      let pages = 0;
-      for (const org of orgs) {
-        const count = await countTendersForOrg(org);
-        if (!count) continue;
-
-        for (let offset = 0; offset < count && pages < maxPages; offset += DEFAULT_PAGE_SIZE) {
-          const rows = await listTendersForOrg(org, offset);
-          if (!rows.length) break;
-          pages++;
-          for (const row of rows) {
-            const dto = mapActiveTender(row, org);
-            if (dto.tenderId || dto.title) collected.push(dto);
-            tendersFetched++;
-          }
-        }
-      }
-
-      return { content: collected, totalElements: tendersFetched };
-    },
-
-    /**
-     * Tender results: fetches AOC for each provided workItemId. Returns DTOs
-     * in a batch shape the ingestion runner understands.
-     */
-    async results({ page = 0 } = {}) {
-      if (page > 0) return { content: [], totalElements: aocFetched };
-
-      const ids = workItemIds.slice(0, maxAocFetches);
-      for (const wid of ids) {
-        try {
-          const dto = await fetchAoc(wid);
-          aocFetched++;
-          if (dto) {
-            aocResults.push(dto);
-            aocFound++;
-          }
-        } catch (err) {
-          log.warn('nggepnic aoc fetch failed', { portal: base, workItemId: wid, error: err.message });
-          aocFetched++;
-        }
-      }
-
-      return { content: aocResults, totalElements: aocFetched };
-    },
-
-    corrigenda() { return _corrigenda; },
-
-    report() {
-      return {
-        engine: 'nggepnic',
-        portal: base,
-        orgs: orgsFetched,
-        tenders: tendersFetched,
-        aocFetched,
-        aocFound,
-      };
-    },
+    tenders,
+    results,
+    supported,
+    corrigenda: () => [],
+    /** workItemIds whose award status was successfully asked (awarded or not). */
+    checkedWorkItemIds: () => checked.slice(),
+    report: () => ({ engine: 'nggepnic', portal: base, started, ...stats }),
   };
 }

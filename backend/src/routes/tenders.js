@@ -12,6 +12,7 @@ import { getGepnicManager } from '../services/gepnic/index.js';
 import { DocumentUnavailableError, fetchTenderDocumentWithRetry } from '../services/gepnic/download.js';
 import { cancelChallenge, CaptchaRejectedError, startChallenge, submitChallenge } from '../services/gepnic/relay.js';
 import { isGepnicProvider, portalTenderId } from '../services/ingestion/sources/cppp/portals.js';
+import { similarAwards } from '../services/similarAwards.js';
 import { exportTenders, filtersSchema, getTender, pagingSchema, searchTenders, tenderFacets } from '../services/tenderSearch.js';
 import { tenderRef } from '../util.js';
 import { id as idSchema, parse, z } from '../validate.js';
@@ -186,6 +187,17 @@ export function tendersRoutes({ limiters } = {}) {
         return found;
       });
       res.json({ tender });
+    })
+  );
+
+  // "Similar past awards" benchmark for one tender — powers the dossier's
+  // "What this usually goes for" panel. Reads historical_awards, never writes.
+  r.get(
+    '/:tenderId/similar-awards',
+    asyncHandler(async (req, res) => {
+      const { tenderId } = parse(z.object({ tenderId: idSchema }), req.params);
+      const payload = await withUserDb(req, (q) => similarAwards(q, tenderId));
+      res.json(payload ?? { sampleSize: 0, matchLevel: null });
     })
   );
 

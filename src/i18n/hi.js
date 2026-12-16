@@ -442,6 +442,13 @@ export default {
     colTenders: 'टेंडर (12 माह)', colCategories: 'श्रेणियाँ',
     empty: 'पूर्वानुमान तैयार करने के लिए अभी पर्याप्त ऐतिहासिक डेटा नहीं है।',
     premium: 'टेंडर पूर्वानुमान प्रीमियम प्लान में उपलब्ध है।',
+    scopeRenewals: 'नवीनीकरण लीड', scopeRenewalsHint: 'समाप्ति के करीब अनुबंध — जल्द ही नया टेंडर आने की संभावना।',
+    renewalsEmpty: 'कोई नवीनीकरण लीड नहीं मिली। पूर्णता अवधि वाले अवार्ड रिकॉर्ड आयात होने पर लीड दिखेगी।',
+    renewalKpiTotal: 'समाप्त होने वाले अनुबंध', renewalKpi30d: 'अगले 30 दिन', renewalKpi60d: 'अगले 60 दिन', renewalKpiValue: 'कुल अनुबंध मूल्य',
+    renewalLeadsTitle: 'आगामी नवीनीकरण लीड', renewalLeadsSub: 'अवार्ड तिथि और पूर्णता अवधि के आधार पर जल्द समाप्त होने वाले अनुबंध।',
+    renewalDeptTitle: 'समाप्त होने वाले अनुबंधों द्वारा शीर्ष विभाग',
+    colWinner: 'अंतिम विजेता', colAwardValue: 'अनुबंध मूल्य', colExpiry: 'समाप्ति', colExpiring: 'समाप्ति',
+    expired: 'समाप्त',
   },
 
   reports: {

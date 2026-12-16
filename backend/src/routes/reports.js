@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { asyncHandler, badRequest, notFound } from '../errors.js';
 import { actorOf } from '../services/audit.js';
 import { getInterestOverview, getMarketOverview } from '../services/analytics.js';
-import { getForecastOverview, getInterestForecast } from '../services/forecast.js';
+import { getForecastOverview, getInterestForecast, getRenewalForecast } from '../services/forecast.js';
 import { generateForOrganizations, releaseBundle, releaseToPlan } from '../services/bundle/index.js';
 import { isMonday, previousWeekStart } from '../services/bundle/period.js';
 import { bundlePdf } from '../services/bundle/pdf.js';
@@ -45,6 +45,10 @@ export function reportRoutes() {
       return res.json(payload);
     }
     res.json({ ...(await getForecastOverview(req.app.locals.db)), scope: 'market' });
+  }));
+
+  r.get('/analytics/renewals', asyncHandler(async (req, res) => {
+    res.json(await getRenewalForecast(req.app.locals.db));
   }));
 
   r.get('/bundles', asyncHandler(async (req, res) => {

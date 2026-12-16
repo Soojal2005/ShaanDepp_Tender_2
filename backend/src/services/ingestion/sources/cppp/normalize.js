@@ -196,6 +196,8 @@ export function normalizeCpppAward(dto) {
       awardDate: toCpppDate(dto.awardDate ?? dto.contractDate),
       workOrderRef: cleanText(dto.workOrderRef),
       sourcePortal: cleanText(dto.sourcePortal),
+      completionPeriodDays: Number.isInteger(dto.completionPeriodDays) && dto.completionPeriodDays > 0
+        ? dto.completionPeriodDays : null,
       bidders,
       checksum: checksumOf(dto),
     },
@@ -290,6 +292,7 @@ function baseRecord(dto, { sourceId, title, deadline, emd, documents, city }) {
     documents,
     corrigenda: corrigendaFrom(dto.corrigenda),
     workItemId: cleanText(dto.workItemId) ?? null,
+    listingOnly: dto.listingOnly === true,
   };
 }
 

@@ -289,6 +289,98 @@ function shapeForecast(raw) {
   };
 }
 
+/**
+ * Find contracts from historical_awards that are expiring within the next
+ * horizonDays and are likely to be re-tendered. Returns "Renewal Leads".
+ */
+export async function renewalLeads(q, { horizonDays = 120 } = {}) {
+  const { rows } = await q.query(`
+    SELECT ha.id, ha.tender_title AS title, ha.department, ha.category,
+           ha.state, ha.winner_name, ha.awarded_value, ha.award_date,
+           ha.completion_period_days, ha.bidder_count, ha.source_portal,
+           ha.award_date + (ha.completion_period_days || 0) * interval '1 day' AS expiry_date,
+           GREATEST(0, (ha.award_date + ha.completion_period_days * interval '1 day' - now())::int) AS days_until_expiry
+      FROM historical_awards ha
+     WHERE ha.award_date IS NOT NULL
+       AND ha.completion_period_days IS NOT NULL
+       AND ha.completion_period_days > 0
+       AND ha.award_date + ha.completion_period_days * interval '1 day'
+           BETWEEN now() - interval '30 days' AND now() + ($1 || 0) * interval '1 day'
+     ORDER BY ha.award_date + ha.completion_period_days * interval '1 day' ASC
+     LIMIT 100
+  `, [horizonDays]);
+
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    department: r.department,
+    category: r.category,
+    state: r.state,
+    winnerName: r.winner_name,
+    awardedValue: num(r.awarded_value),
+    awardDate: r.award_date,
+    completionDays: int(r.completion_period_days),
+    bidderCount: int(r.bidder_count),
+    sourcePortal: r.source_portal,
+    expiryDate: r.expiry_date?.toISOString?.()?.slice(0, 10) ?? null,
+    daysUntilExpiry: int(r.days_until_expiry),
+    confidence: int(r.days_until_expiry) <= 0 ? 'high'
+      : int(r.days_until_expiry) <= 30 ? 'high'
+      : int(r.days_until_expiry) <= 60 ? 'medium'
+      : 'low',
+    isOverdue: int(r.days_until_expiry) <= 0,
+  }));
+}
+
+/**
+ * Renewal-aware forecast: recurring patterns + AOC-based expiry leads combined.
+ */
+export async function renewalForecastOverview(q) {
+  const leads = await renewalLeads(q);
+
+  const kpi = {
+    totalLeads: leads.length,
+    expiringNext30d: leads.filter((l) => l.daysUntilExpiry <= 30).length,
+    expiringNext60d: leads.filter((l) => l.daysUntilExpiry <= 60).length,
+    totalValue: leads.reduce((s, l) => s + (l.awardedValue || 0), 0),
+    overdueRenewals: leads.filter((l) => l.isOverdue).length,
+  };
+
+  const byDepartment = {};
+  for (const l of leads) {
+    const dept = l.department || 'Unknown';
+    byDepartment[dept] = (byDepartment[dept] || 0) + 1;
+  }
+  const topDepartments = Object.entries(byDepartment)
+    .map(([department, count]) => ({ department, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10);
+
+  const timeline = [];
+  const now = new Date();
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1));
+    const monthEnd = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
+    const month = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+
+    const count = leads.filter((l) => {
+      if (!l.expiryDate) return false;
+      const exp = new Date(l.expiryDate);
+      return exp >= d && exp <= monthEnd;
+    }).length;
+
+    timeline.push({ month, count, type: i === 0 ? 'current' : 'upcoming' });
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    kpi,
+    leads: leads.slice(0, 50),
+    topDepartments,
+    timeline,
+  };
+}
+
 // --- Cache (same stale-while-revalidate pattern as analytics.js) -----------
 const FORECAST_TTL_MS = 20 * 60 * 1000;
 let forecastCache = { data: null, at: 0, inflight: null };
@@ -309,6 +401,22 @@ export async function getForecastOverview(db, { maxAgeMs = FORECAST_TTL_MS } = {
   if (forecastCache.data) return { ...forecastCache.data, cachedAt: new Date(forecastCache.at).toISOString() };
   await forecastCache.inflight;
   return { ...forecastCache.data, cachedAt: new Date(forecastCache.at).toISOString() };
+}
+
+// Renewal-leads cache
+let renewalCache = { data: null, at: 0, inflight: null };
+
+export async function getRenewalForecast(db, { maxAgeMs = FORECAST_TTL_MS } = {}) {
+  const fresh = renewalCache.data && Date.now() - renewalCache.at < maxAgeMs;
+  if (!fresh && !renewalCache.inflight) {
+    renewalCache.inflight = db.withContext({ scope: 'system' }, (q) => renewalForecastOverview(q))
+      .then((data) => { renewalCache = { ...renewalCache, data, at: Date.now() }; })
+      .catch((err) => { if (!renewalCache.data) throw err; })
+      .finally(() => { renewalCache.inflight = null; });
+  }
+  if (renewalCache.data) return { ...renewalCache.data, cachedAt: new Date(renewalCache.at).toISOString() };
+  await renewalCache.inflight;
+  return renewalCache.data ? { ...renewalCache.data, cachedAt: new Date(renewalCache.at).toISOString() } : { leads: [], kpi: {}, topDepartments: [], timeline: [] };
 }
 
 // Interest-scoped forecast
@@ -344,5 +452,6 @@ export async function getInterestForecast(q, userId, { maxAgeMs = INTEREST_FOREC
 
 export function _resetForecastCache() {
   forecastCache = { data: null, at: 0, inflight: null };
+  renewalCache = { data: null, at: 0, inflight: null };
   interestForecastCache.clear();
 }
