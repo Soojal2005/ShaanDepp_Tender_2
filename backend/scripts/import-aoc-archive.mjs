@@ -56,7 +56,11 @@ function parseMoney(s) {
   if (!s || typeof s !== 'string') return null;
   const cleaned = s.replace(/[₹,\s]/g, '').replace(/^Rs\.?/i, '');
   const n = Number(cleaned);
-  return isNaN(n) || n <= 0 ? null : n;
+  // awarded_value is numeric(18,2) CHECK (> 0). Anything that rounds to 0.00 at
+  // scale 2 (i.e. < 0.005) would pass "n > 0" here but fail the CHECK. Also
+  // cap at 10^16 to stay inside numeric(18,2)'s precision (18 digits, 2 fractional).
+  if (isNaN(n) || n < 0.005 || n >= 1e16) return null;
+  return Math.round(n * 100) / 100;
 }
 
 function parseCompletionDays(s) {
@@ -146,7 +150,74 @@ async function run() {
   // The SQL below talks directly to historical_awards. provider='archive-nic'
   // keeps it in its own namespace, so re-imports update and never collide with
   // live-crawled rows (provider='cppp', 'etenders', 'powergrid', …).
-  const upsertSql = `
+  // Bulk upsert in one round-trip per batch. UNNEST turns N parallel arrays
+  // into a row-set the INSERT can SELECT from, so the driver sends one query
+  // with 16 arrays instead of N queries with 16 scalars each. Over Supabase's
+  // pooler this is 50-100x faster than per-row execute.
+  const bulkUpsertSql = `
+    INSERT INTO historical_awards AS h
+      (provider, source_id, tender_ref, source_tender_ref, tender_title,
+       department, category,
+       awarded_value, winner_name, l1_amount, rate_status,
+       bidder_count, award_date, source_portal,
+       completion_period_days, source_data_origin)
+    SELECT * FROM UNNEST(
+      $1::text[],        $2::text[],       $3::text[],      $4::text[],  $5::text[],
+      $6::text[],        $7::text[],
+      $8::numeric[],     $9::text[],      $10::numeric[],  $11::text[],
+     $12::int[],        $13::date[],      $14::text[],
+     $15::int[],        $16::text[]
+    )
+    ON CONFLICT (provider, source_id) DO UPDATE SET
+      tender_ref            = EXCLUDED.tender_ref,
+      tender_title          = EXCLUDED.tender_title,
+      department            = COALESCE(EXCLUDED.department, h.department),
+      category              = COALESCE(EXCLUDED.category, h.category),
+      awarded_value         = COALESCE(EXCLUDED.awarded_value, h.awarded_value),
+      winner_name           = COALESCE(EXCLUDED.winner_name, h.winner_name),
+      l1_amount             = COALESCE(EXCLUDED.l1_amount, h.l1_amount),
+      rate_status           = EXCLUDED.rate_status,
+      bidder_count          = COALESCE(EXCLUDED.bidder_count, h.bidder_count),
+      award_date            = COALESCE(EXCLUDED.award_date, h.award_date),
+      source_portal         = EXCLUDED.source_portal,
+      completion_period_days= COALESCE(EXCLUDED.completion_period_days, h.completion_period_days),
+      source_data_origin    = 'archive'`;
+
+  const SOURCE_DATA_ORIGIN = 'archive';
+  function toColumnArrays(rows) {
+    const providers = [], sourceIds = [], tenderRefs = [], sourceTenderRefs = [], titles = [];
+    const departments = [], categories = [];
+    const awardedValues = [], winnerNames = [], l1Amounts = [], rateStatuses = [];
+    const bidderCounts = [], awardDates = [], sourcePortals = [];
+    const completionDays = [], origins = [];
+    for (const rec of rows) {
+      providers.push(PROVIDER);
+      sourceIds.push(rec.sourceId);
+      tenderRefs.push(rec.tenderRef);
+      sourceTenderRefs.push(rec.sourceTenderRef);
+      titles.push(rec.title);
+      departments.push(rec.department);
+      categories.push(rec.category);
+      awardedValues.push(rec.awardedValue);
+      winnerNames.push(rec.winnerName);
+      l1Amounts.push(rec.l1Amount);
+      rateStatuses.push(rec.rateStatus);
+      bidderCounts.push(rec.bidderCount);
+      awardDates.push(rec.awardDate);
+      sourcePortals.push(rec.sourcePortal);
+      completionDays.push(rec.completionPeriodDays);
+      origins.push(SOURCE_DATA_ORIGIN);
+    }
+    return [providers, sourceIds, tenderRefs, sourceTenderRefs, titles,
+      departments, categories,
+      awardedValues, winnerNames, l1Amounts, rateStatuses,
+      bidderCounts, awardDates, sourcePortals,
+      completionDays, origins];
+  }
+
+  // Single-row fallback used when a bulk batch fails. Kept separate so the
+  // error path cannot corrupt the bulk SQL's parameter layout.
+  const singleUpsertSql = `
     INSERT INTO historical_awards
       (provider, source_id, tender_ref, source_tender_ref, tender_title,
        department, category,
@@ -185,8 +256,39 @@ async function run() {
   const startTime = Date.now();
   const client = await pool.connect();
 
+  // Per-row fallback: if the bulk statement fails (usually one bad row like a
+  // CHECK violation), we still want to save the other 499. Each row goes in
+  // its own small transaction so one bad row only costs one row, not 500.
+  // SET LOCAL has to be re-issued per transaction because Supabase's pooler
+  // can land each BEGIN on a different backend.
+  const retryRowByRow = async (rows) => {
+    for (const rec of rows) {
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL app.actor_scope = 'system'`);
+        await client.query(singleUpsertSql, [
+          PROVIDER, rec.sourceId, rec.tenderRef, rec.sourceTenderRef, rec.title,
+          rec.department, rec.category,
+          rec.awardedValue, rec.winnerName, rec.l1Amount, rec.rateStatus,
+          rec.bidderCount, rec.awardDate, rec.sourcePortal,
+          rec.completionPeriodDays,
+        ]);
+        await client.query('COMMIT');
+        imported++;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        errors++;
+        if (errors <= 20 || errors % 1000 === 0) {
+          console.error(`  row failed (source_id=${rec.sourceId}): ${err.message}`);
+        }
+      }
+    }
+  };
+
   const flushBatch = async () => {
     if (!batch.length) return;
+    const current = batch;
+    batch = [];
     try {
       await client.query('BEGIN');
       // SET LOCAL binds to this transaction. We do it inside BEGIN because
@@ -195,23 +297,14 @@ async function run() {
       // can land on a different backend). Inside one transaction the backend
       // is pinned, so SET LOCAL reliably satisfies the RLS WITH CHECK clause.
       await client.query(`SET LOCAL app.actor_scope = 'system'`);
-      for (const rec of batch) {
-        await client.query(upsertSql, [
-          PROVIDER, rec.sourceId, rec.tenderRef, rec.sourceTenderRef, rec.title,
-          rec.department, rec.category,
-          rec.awardedValue, rec.winnerName, rec.l1Amount, rec.rateStatus,
-          rec.bidderCount, rec.awardDate, rec.sourcePortal,
-          rec.completionPeriodDays,
-        ]);
-        imported++;
-      }
+      await client.query(bulkUpsertSql, toColumnArrays(current));
       await client.query('COMMIT');
+      imported += current.length;
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
-      errors += batch.length;
-      console.error(`batch failed: ${err.message} (batch size ${batch.length})`);
+      console.error(`bulk batch failed (${current.length} rows): ${err.message} — falling back to per-row`);
+      await retryRowByRow(current);
     }
-    batch = [];
   };
 
   let rowCount = 0;
