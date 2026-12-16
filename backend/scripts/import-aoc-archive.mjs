@@ -208,6 +208,13 @@ async function run() {
     batch = [];
   };
 
+  // Every session must declare its actor scope before writes — the RLS
+  // policies on historical_awards gate INSERT/UPDATE on
+  // current_setting('app.actor_scope') being 'staff' or 'system'
+  // (see backend/migrations/002_rls.sql → is_privileged()). Set once
+  // for the whole import; the single client we hold keeps this setting.
+  await client.query(`SELECT set_config('app.actor_scope', 'system', false)`);
+
   let rowCount = 0;
   for (const row of stmt.iterate()) {
     rowCount++;
