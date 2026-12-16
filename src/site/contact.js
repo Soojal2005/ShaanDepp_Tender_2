@@ -9,7 +9,7 @@
  */
 export const CONTACT = Object.freeze({
   company: 'Shan-Deep Management Advisory',
-  phone: '+91 79743 92235',
+  phone: '+91 93010 39191',
   whatsappNumber: '919301039191',
   email: 'shantanu.trivedi@procure-brain.in',
   website: 'www.procure-brain.in',

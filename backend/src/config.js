@@ -311,7 +311,7 @@ const schema = z.object({
 
   // Website
   WHATSAPP_NUMBER: z.string().default('919301039191'),
-  CONTACT_PHONE: z.string().default('+91 79743 92235'),
+  CONTACT_PHONE: z.string().default('+91 93010 39191'),
   CONTACT_EMAIL: z.string().default('shantanu.trivedi@procure-brain.in'),
 });
 
@@ -546,7 +546,7 @@ function load(env) {
     seedDemo: c.SEED_DEMO && !isProd,
     site: Object.freeze({
       whatsappNumber: c.WHATSAPP_NUMBER.replace(/\D/g, '').endsWith('8269868808') ? '919301039191' : c.WHATSAPP_NUMBER,
-      phone: c.CONTACT_PHONE.replace(/\D/g, '').endsWith('8269868808') ? '+91 79743 92235' : c.CONTACT_PHONE,
+      phone: c.CONTACT_PHONE.replace(/\D/g, '').endsWith('8269868808') ? '+91 93010 39191' : c.CONTACT_PHONE,
       email: c.CONTACT_EMAIL.trim().toLowerCase() === 'info@synquic.com' ? 'shantanu.trivedi@procure-brain.in' : c.CONTACT_EMAIL,
     }),
   });

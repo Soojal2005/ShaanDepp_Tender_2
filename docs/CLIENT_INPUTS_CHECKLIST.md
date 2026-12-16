@@ -21,7 +21,7 @@ The system is built and tested end to end. Everything below is something only Sh
 | 8 | **Hindi review.** All Hindi text (website and portal) is a first draft by our team. Someone fluent should read it, especially service names and the sentences on the home page | We will apply corrections the same day |
 | 9 | **Logo and brand assets** (logo files, colours, favicon) | The site uses a plain placeholder mark |
 | 10 | **Department and client logos for the logo wall**, only those you have permission to show | The wall currently lists department *names* only, with a note that it implies no association |
-| 11 | **Shan-Deep's own phone, email and WhatsApp number** for the public site | Done: the site shows Shan-Deep's details (phone +91 79743 92235, shantanu.trivedi@procure-brain.in). Confirm they are the ones you want published |
+| 11 | **Shan-Deep's own phone, email and WhatsApp number** for the public site | Done: the site shows Shan-Deep's details (phone +91 93010 39191, shantanu.trivedi@procure-brain.in). Confirm they are the ones you want published |
 | 12 | **Office address and any registration details** to show in the footer | Currently: Bhopal, business registration BHOP260407SE000586, GST 23APSPT2592R1ZR (from the proposal) |
 
 ## 3. Business decisions

@@ -536,7 +536,7 @@ export default {
       { title: 'Post-Award Order Management and Payments', body: 'After award, we help suppliers organize inspection and delivery records, document buyer acceptance, prepare invoices and track payments through applicable GeM and PFMS workflows.' },
       { title: 'Open-Market Growth and Digital Sales', body: 'We help clients identify private buyers, assess competitors, qualify leads and improve sales processes through management reviews, virtual demonstrations and structured follow-up.' },
     ],
-    aboutContact: 'Shantanu Trivedi | Proprietor & Business Management Consultant ? Phone: +91 79743 92235 ? WhatsApp: +91 93010 39191 ? shantanu.trivedi@procure-brain.com ? Willow B302, Spring Valley Dew, Katara Hills, Bhopal, Madhya Pradesh 462043',
+    aboutContact: 'Shantanu Trivedi | Proprietor & Business Management Consultant ? Phone: +91 93010 39191 ? WhatsApp: +91 93010 39191 ? shantanu.trivedi@procure-brain.com ? Willow B302, Spring Valley Dew, Katara Hills, Bhopal, Madhya Pradesh 462043',
     lp: {
       // Hero
       heroLine1: 'Find government tenders.', heroLine2: 'Win with confidence.',
