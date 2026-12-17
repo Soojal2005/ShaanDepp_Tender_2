@@ -143,7 +143,9 @@ async function createPg(options) {
     return pool;
   };
   const runtime = survivePoolErrors(
-    new pg.Pool({ ...poolOptions, ...connectionOptions(options.url), max: options.poolMax ?? 10 }), 'runtime');
+    new pg.Pool({ ...poolOptions, ...connectionOptions(options.url), max: options.poolMax ?? 7 }), 'runtime');
+  const background = survivePoolErrors(
+    new pg.Pool({ ...poolOptions, ...connectionOptions(options.url), max: options.poolMaxBackground ?? 3 }), 'background');
   const prisma = new PrismaClient({ adapter: new PrismaPg(runtime) });
   const migration = options.migrationUrl === options.url
     ? runtime
@@ -177,11 +179,26 @@ async function createPg(options) {
         client.release();
       }
     },
+    async backgroundTransaction(fn) {
+      const client = await background.connect();
+      try {
+        await client.query('BEGIN');
+        const value = await fn(client);
+        await client.query('COMMIT');
+        return value;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
     exec: (sql) => migration.query(sql),
     query: (sql, params) => migration.query(sql, params),
     close: async () => {
       await prisma.$disconnect();
       await runtime.end();
+      await background.end();
       if (migration !== runtime) await migration.end();
     },
   };
@@ -218,6 +235,15 @@ export async function createDatabase(options = config.db) {
     async withContext(ctx, fn) {
       assertContext(ctx);
       return engine.transaction(async (tx) => {
+        await applyContext(tx, ctx);
+        return fn(wrapTransaction(tx));
+      });
+    },
+
+    async withBackgroundContext(ctx, fn) {
+      assertContext(ctx);
+      const txFn = engine.backgroundTransaction ?? engine.transaction;
+      return txFn(async (tx) => {
         await applyContext(tx, ctx);
         return fn(wrapTransaction(tx));
       });
