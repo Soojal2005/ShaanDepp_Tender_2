@@ -24,9 +24,7 @@ if (config.seedDemo) {
   log.warn('demo accounts available (development only)', { password: DEMO_PASSWORD });
 }
 
-const bgDb = Object.create(db, {
-  withContext: { value: (ctx, fn) => db.withBackgroundContext(ctx, fn) },
-});
+const bgDb = { ...db, withContext: (ctx, fn) => db.withBackgroundContext(ctx, fn) };
 const jobs = createJobs(bgDb);
 const scheduler = config.jobsEnabled ? startScheduler(bgDb, jobs) : null;
 
