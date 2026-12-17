@@ -56,35 +56,37 @@ async function marketAggregates(q) {
   if (ttl > 0 && globalStatsCache && Date.now() - globalStatsCache.at < ttl) {
     return globalStatsCache.data;
   }
-  const kpi = await q.one(`
-    SELECT count(*) FILTER (WHERE ${OPEN})::int AS open_count,
-           coalesce(sum(t.estimated_value) FILTER (WHERE ${OPEN}), 0) AS open_value,
-           count(*) FILTER (WHERE ${OPEN} AND t.estimated_value IS NOT NULL)::int AS open_with_value,
-           count(*) FILTER (WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours')::int AS closing_soon,
-           count(*) FILTER (WHERE t.publish_date >= now() - interval '7 days')::int AS new_week,
-           count(*) FILTER (WHERE t.publish_date >= now() - interval '14 days' AND t.publish_date < now() - interval '7 days')::int AS new_prev_week,
-           max(t.last_source_update) AS data_as_of
-      FROM tenders t`);
-  const byDepartment = await q.many(`
-    SELECT t.department AS label, count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
-      FROM tenders t WHERE ${OPEN} AND t.department IS NOT NULL
-     GROUP BY t.department ORDER BY count DESC, label LIMIT 8`);
-  const stateRows = await q.many(`
-    SELECT t.state AS label, count(*)::int AS count
-      FROM tenders t WHERE ${OPEN} AND t.state IS NOT NULL
-     GROUP BY t.state ORDER BY count DESC, label`);
-  const monthly = await q.many(`
-    SELECT to_char(date_trunc('month', t.publish_date AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM') AS month,
-           count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
-      FROM tenders t
-     WHERE t.publish_date >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') - interval '5 months'
-     GROUP BY 1 ORDER BY 1`);
-  const bands = await q.one(`
-    SELECT count(*) FILTER (WHERE t.estimated_value < 1000000)::int AS under_10l,
-           count(*) FILTER (WHERE t.estimated_value >= 1000000 AND t.estimated_value < 10000000)::int AS l10_to_1cr,
-           count(*) FILTER (WHERE t.estimated_value >= 10000000)::int AS over_1cr,
-           count(*) FILTER (WHERE t.estimated_value IS NULL)::int AS undisclosed
-      FROM tenders t WHERE ${OPEN}`);
+  const [kpi, byDepartment, stateRows, monthly, bands] = await Promise.all([
+    q.one(`
+      SELECT count(*) FILTER (WHERE ${OPEN})::int AS open_count,
+             coalesce(sum(t.estimated_value) FILTER (WHERE ${OPEN}), 0) AS open_value,
+             count(*) FILTER (WHERE ${OPEN} AND t.estimated_value IS NOT NULL)::int AS open_with_value,
+             count(*) FILTER (WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours')::int AS closing_soon,
+             count(*) FILTER (WHERE t.publish_date >= now() - interval '7 days')::int AS new_week,
+             count(*) FILTER (WHERE t.publish_date >= now() - interval '14 days' AND t.publish_date < now() - interval '7 days')::int AS new_prev_week,
+             max(t.last_source_update) AS data_as_of
+        FROM tenders t`),
+    q.many(`
+      SELECT t.department AS label, count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
+        FROM tenders t WHERE ${OPEN} AND t.department IS NOT NULL
+       GROUP BY t.department ORDER BY count DESC, label LIMIT 8`),
+    q.many(`
+      SELECT t.state AS label, count(*)::int AS count
+        FROM tenders t WHERE ${OPEN} AND t.state IS NOT NULL
+       GROUP BY t.state ORDER BY count DESC, label`),
+    q.many(`
+      SELECT to_char(date_trunc('month', t.publish_date AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM') AS month,
+             count(*)::int AS count, coalesce(sum(t.estimated_value), 0) AS value
+        FROM tenders t
+       WHERE t.publish_date >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') - interval '5 months'
+       GROUP BY 1 ORDER BY 1`),
+    q.one(`
+      SELECT count(*) FILTER (WHERE t.estimated_value < 1000000)::int AS under_10l,
+             count(*) FILTER (WHERE t.estimated_value >= 1000000 AND t.estimated_value < 10000000)::int AS l10_to_1cr,
+             count(*) FILTER (WHERE t.estimated_value >= 10000000)::int AS over_1cr,
+             count(*) FILTER (WHERE t.estimated_value IS NULL)::int AS undisclosed
+        FROM tenders t WHERE ${OPEN}`),
+  ]);
   const data = { kpi, byDepartment, stateRows, monthly, bands };
   globalStatsCache = { at: Date.now(), data };
   return data;
