@@ -11,7 +11,7 @@ import { asyncHandler } from '../errors.js';
 import { FEATURES } from '../auth/features.js';
 import { actorOf } from '../services/audit.js';
 import { SOURCES, STATUSES, listAll, listServices, updateRequest } from '../services/documents.js';
-import { adminListPlans, createPlan, grantSubscription, priceRequest, rejectRequest, remaining, updatePlan } from '../services/subscriptions.js';
+import { adminListPlans, cancelSubscription, createPlan, deletePlan, deleteSubscription, editSubscription, grantSubscription, priceRequest, rejectRequest, remaining, updatePlan } from '../services/subscriptions.js';
 import { id, parse, z } from '../validate.js';
 
 // Same shape as the money validation the submission desk already uses.
@@ -62,6 +62,12 @@ export function adminSubscriptionRoutes() {
     const body = parse(planBody.extend({ isActive: z.boolean().default(true) }), req.body);
     const plan = await withSystemDb(req, (q) => updatePlan(q, actorOf(req), planId, body));
     res.json({ plan });
+  }));
+
+  r.delete('/plans/:planId', asyncHandler(async (req, res) => {
+    const planId = parse(z.object({ planId: id }), req.params).planId;
+    await withSystemDb(req, (q) => deletePlan(q, actorOf(req), planId));
+    res.status(204).end();
   }));
 
   /** The pricing queue: who asked for what, and where it has got to. */
@@ -203,6 +209,34 @@ export function adminSubscriptionRoutes() {
       input.reject
         ? rejectRequest(q, actorOf(req), requestId, { reason: input.reason })
         : priceRequest(q, actorOf(req), requestId, { amount: input.amount, adminNote: input.adminNote }));
+    res.status(204).end();
+  }));
+
+  /** Edit a live subscription — change expiry date or note. */
+  r.patch('/item/:subscriptionId', asyncHandler(async (req, res) => {
+    const { subscriptionId } = parse(z.object({ subscriptionId: id }), req.params);
+    const input = parse(
+      z.object({
+        expiresAt: z.string().datetime().optional(),
+        note: z.string().trim().max(2000).nullish(),
+      }),
+      req.body
+    );
+    const updated = await withSystemDb(req, (q) => editSubscription(q, actorOf(req), subscriptionId, input));
+    res.json({ subscription: updated });
+  }));
+
+  /** Cancel/revoke an active subscription immediately. */
+  r.post('/item/:subscriptionId/cancel', asyncHandler(async (req, res) => {
+    const { subscriptionId } = parse(z.object({ subscriptionId: id }), req.params);
+    await withSystemDb(req, (q) => cancelSubscription(q, actorOf(req), subscriptionId));
+    res.status(204).end();
+  }));
+
+  /** Hard-delete a subscription record. */
+  r.delete('/item/:subscriptionId', asyncHandler(async (req, res) => {
+    const { subscriptionId } = parse(z.object({ subscriptionId: id }), req.params);
+    await withSystemDb(req, (q) => deleteSubscription(q, actorOf(req), subscriptionId));
     res.status(204).end();
   }));
 

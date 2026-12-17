@@ -7,12 +7,12 @@
  * so a page left open overnight still tells the truth.
  */
 import { useState } from 'react';
-import { IndianRupee } from 'lucide-react';
+import { IndianRupee, Pencil, Trash2, XCircle } from 'lucide-react';
 import { Badge, Button, Card, Empty, ErrorNote, Field, Loading, Modal, PageHeader } from '../../components/ui.jsx';
 import { useToast } from '../../components/Toast.jsx';
 import { api } from '../../lib/api.js';
 import { formatDate, formatInr } from '../../lib/format.js';
-import { useAsync } from '../../lib/hooks.js';
+import { useAction, useAsync } from '../../lib/hooks.js';
 
 const REQUEST_TONE = {
   pending_review: 'blue', priced: 'amber', fulfilled: 'green', rejected: 'slate', cancelled: 'slate',
@@ -99,10 +99,117 @@ function PriceModal({ request, onClose, onSaved }) {
   );
 }
 
+function EditSubscriptionModal({ subscription, onClose, onSaved }) {
+  const toast = useToast();
+  const { pending, run } = useAction();
+  const currentExpiry = new Date(subscription.expiresAt);
+  const [expiresAt, setExpiresAt] = useState(currentExpiry.toISOString().slice(0, 10));
+  const [note, setNote] = useState(subscription.note ?? '');
+
+  const save = async () => {
+    const dateStr = new Date(expiresAt + 'T23:59:59Z').toISOString();
+    const result = await run(() =>
+      api.patch(`/admin/subscriptions/item/${subscription.id}`, {
+        expiresAt: dateStr,
+        note: note.trim() || null,
+      })
+    );
+    if (!result.ok) return toast.error(result.error.message);
+    toast.success('Subscription updated');
+    onSaved();
+  };
+
+  return (
+    <Modal
+      title={`Edit subscription — ${subscription.planName}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button pending={pending} onClick={save}>Save changes</Button>
+        </>
+      }
+    >
+      <div className="note note-info">
+        {subscription.user.name} ({subscription.user.email}) at {subscription.organization.name}
+      </div>
+      <div className="form-grid">
+        <Field label="Current start date">
+          {() => <div className="cell-sub" style={{ paddingTop: 6 }}>{formatDate(subscription.startsAt)}</div>}
+        </Field>
+        <Field label="Expiry date" hint="Change this to extend or shorten the subscription.">
+          {(p) => <input {...p} className="input" type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />}
+        </Field>
+      </div>
+      <Field label="Note" optional="optional" hint="Admin note — visible to staff only.">
+        {(p) => <input {...p} className="input" maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />}
+      </Field>
+    </Modal>
+  );
+}
+
+function CancelSubscriptionModal({ subscription, onClose, onDone }) {
+  const toast = useToast();
+  const { pending, run } = useAction();
+
+  const cancel = async () => {
+    const result = await run(() => api.post(`/admin/subscriptions/item/${subscription.id}/cancel`));
+    if (!result.ok) return toast.error(result.error.message);
+    toast.success(`Subscription for ${subscription.user.name} cancelled`);
+    onDone();
+  };
+
+  return (
+    <Modal
+      title="Cancel subscription"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>Keep it</Button>
+          <Button variant="danger" pending={pending} onClick={cancel}>Cancel subscription</Button>
+        </>
+      }
+    >
+      <p>
+        This will immediately revoke <b>{subscription.user.name}</b>&apos;s access to <b>{subscription.planName}</b>.
+        The subscription expires on {formatDate(subscription.expiresAt)} ({band(subscription.expiresAt).label}).
+      </p>
+      <p className="cell-sub">This action cannot be undone, but you can grant a new subscription afterwards.</p>
+    </Modal>
+  );
+}
+
+function DeleteSubscriptionModal({ subscription, onClose, onDone }) {
+  const toast = useToast();
+  const { pending, run } = useAction();
+  const del = async () => {
+    const result = await run(() => api.delete(`/admin/subscriptions/item/${subscription.id}`));
+    if (!result.ok) return toast.error(result.error.message);
+    toast.success('Subscription deleted');
+    onDone();
+  };
+  return (
+    <Modal title="Delete subscription" onClose={onClose} footer={
+      <>
+        <Button variant="outline" onClick={onClose}>Keep it</Button>
+        <Button variant="danger" pending={pending} onClick={del}>Delete permanently</Button>
+      </>
+    }>
+      <p>
+        Permanently delete <b>{subscription.user.name}</b>&apos;s <b>{subscription.planName}</b> subscription record?
+        This cannot be undone.
+      </p>
+    </Modal>
+  );
+}
+
 export default function AdminSubscriptions() {
   const [tab, setTab] = useState('requests');
   const [status, setStatus] = useState('');
   const [pricing, setPricing] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [cancelling, setCancelling] = useState(null);
+  const [deletingSub, setDeletingSub] = useState(null);
 
   const requests = useAsync(
     async () => (await api.get('/admin/subscriptions/requests', { query: { status: status || undefined } })).requests,
@@ -198,7 +305,7 @@ export default function AdminSubscriptions() {
             <div className="table-wrap">
               <table className="table">
                 <thead>
-                  <tr><th>Customer</th><th>Plan</th><th>Started</th><th>Expires</th><th>Remaining</th><th>Status</th></tr>
+                  <tr><th>Customer</th><th>Plan</th><th>Started</th><th>Expires</th><th>Remaining</th><th>Status</th><th /></tr>
                 </thead>
                 <tbody>
                   {active.data.map((s) => {
@@ -218,8 +325,25 @@ export default function AdminSubscriptions() {
                             : <span className="cell-sub">-</span>}
                         </td>
                         <td>
-                          <Badge tone={s.status === 'active' ? BAND_TONE[s.remaining.band] : 'slate'}>{s.status}</Badge>
+                          <Badge tone={s.status === 'active' ? BAND_TONE[s.remaining?.band] : 'slate'}>{s.status}</Badge>
                           {s.note && <div className="cell-sub">{s.note}</div>}
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            {s.status === 'active' && (
+                              <>
+                                <Button size="sm" variant="outline" onClick={() => setEditing(s)}>
+                                  <Pencil size={13} />Edit
+                                </Button>
+                                <Button size="sm" variant="danger" onClick={() => setCancelling(s)}>
+                                  <XCircle size={13} />Cancel
+                                </Button>
+                              </>
+                            )}
+                            <Button size="sm" variant="danger" onClick={() => setDeletingSub(s)}>
+                              <Trash2 size={13} />
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -236,6 +360,30 @@ export default function AdminSubscriptions() {
           request={pricing}
           onClose={() => setPricing(null)}
           onSaved={() => { setPricing(null); requests.reload(); active.reload(); }}
+        />
+      )}
+
+      {editing && (
+        <EditSubscriptionModal
+          subscription={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); active.reload(); }}
+        />
+      )}
+
+      {cancelling && (
+        <CancelSubscriptionModal
+          subscription={cancelling}
+          onClose={() => setCancelling(null)}
+          onDone={() => { setCancelling(null); active.reload(); }}
+        />
+      )}
+
+      {deletingSub && (
+        <DeleteSubscriptionModal
+          subscription={deletingSub}
+          onClose={() => setDeletingSub(null)}
+          onDone={() => { setDeletingSub(null); active.reload(); }}
         />
       )}
     </>

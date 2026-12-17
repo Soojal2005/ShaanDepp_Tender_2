@@ -49,6 +49,8 @@ const Terms = lazy(() => import('./pages/public/Legal.jsx').then((m) => ({ defau
 const Disclaimer = lazy(() => import('./pages/public/Legal.jsx').then((m) => ({ default: m.Disclaimer })));
 const SiteNotFound = lazy(() => import('./pages/public/Info.jsx').then((m) => ({ default: m.SiteNotFound })));
 const WeeklyReports = lazy(() => import('./pages/admin/WeeklyReports.jsx'));
+const AdminUsers = lazy(() => import('./pages/admin/Users.jsx'));
+const UserActivity = lazy(() => import('./pages/admin/UserActivity.jsx'));
 
 export default function App() {
   return (
@@ -81,6 +83,10 @@ export default function App() {
             <Route element={<RequirePermission permission="orgs:manage" />}>
               <Route path="organizations" element={<Organizations />} />
               <Route path="organizations/:orgId" element={<OrganizationDetail />} />
+            </Route>
+            <Route element={<RequirePermission permission="users:manage" />}>
+              <Route path="users" element={<AdminUsers />} />
+              <Route path="users/:userId" element={<UserActivity />} />
             </Route>
             <Route element={<RequirePermission permission="plans:manage" />}>
               <Route path="plans" element={<Plans />} />

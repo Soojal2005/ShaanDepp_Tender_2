@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Gift, Mail, UserPlus } from 'lucide-react';
+import { Gift, Mail, Pencil, UserPlus } from 'lucide-react';
 import { Badge, Button, Card, ErrorNote, Field, Loading, Modal, PageHeader } from '../../components/ui.jsx';
 import { useToast } from '../../components/Toast.jsx';
 import { api } from '../../lib/api.js';
@@ -141,21 +141,60 @@ function InviteMember({ org, onClose, onDone }) {
   );
 }
 
-// The 6- and 12-month terms sold on the portal (DURATIONS in subscriptions.js),
-// offered here as the default grant lengths. The backend accepts any 1-1830.
-const GRANT_DURATIONS = [[183, '6 months (183 days)'], [366, '1 year (366 days)']];
-
-/**
- * Grant one subscriber a subscription directly — no payment, no request. Writes
- * the per-user `subscriptions` row the subscriber actually sees, which the
- * org-level "Plan" dropdown above never did. `plans` is the SELLABLE product
- * catalogue (/admin/subscriptions/plans), not the org plans in OrgForm.
- */
-function GrantModal({ member, plans, onClose, onDone }) {
+function EditMember({ org, member, onClose, onDone }) {
   const { pending, run } = useAction();
-  const [form, setForm] = useState({ planCode: plans[0]?.code ?? '', durationDays: 366, note: '' });
+  const [form, setForm] = useState({ name: member.name, email: member.email, phone: member.phone ?? '' });
   const [error, setError] = useState(null);
   const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError(null);
+    const result = await run(() =>
+      api.patch(`/admin/organizations/${org.id}/members/${member.id}`, {
+        name: form.name.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim() || null,
+      })
+    );
+    if (!result.ok) return setError(result.error);
+    onDone();
+  };
+
+  return (
+    <Modal
+      title={`Edit ${member.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="submit" form="edit-member-form" pending={pending} disabled={!form.name.trim() || !form.email.trim()}>Save changes</Button>
+        </>
+      }
+    >
+      <ErrorNote error={error} />
+      <form id="edit-member-form" onSubmit={submit}>
+        <Field label="Name">{(p) => <input {...p} className="input" value={form.name} onChange={set('name')} required />}</Field>
+        <Field label="Email">{(p) => <input {...p} className="input" type="email" value={form.email} onChange={set('email')} required />}</Field>
+        <Field label="Phone" optional="optional">{(p) => <input {...p} className="input" value={form.phone} onChange={set('phone')} />}</Field>
+      </form>
+    </Modal>
+  );
+}
+
+// The 6- and 12-month terms sold on the portal (DURATIONS in subscriptions.js),
+// offered here as the default grant lengths. The backend accepts any 1-1830.
+const GRANT_PRESETS = [[183, '6 months'], [366, '1 year'], [30, '30 days'], [90, '90 days'], [0, 'Custom']];
+
+function GrantModal({ member, plans, onClose, onDone }) {
+  const { pending, run } = useAction();
+  const [form, setForm] = useState({ planCode: plans[0]?.code ?? '', preset: '366', customDays: '', note: '' });
+  const [error, setError] = useState(null);
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+
+  const isCustom = form.preset === '0';
+  const durationDays = isCustom ? Number(form.customDays) : Number(form.preset);
+  const daysValid = Number.isInteger(durationDays) && durationDays >= 1 && durationDays <= 1830;
 
   const submit = async (e) => {
     e.preventDefault();
@@ -164,7 +203,7 @@ function GrantModal({ member, plans, onClose, onDone }) {
       api.post('/admin/subscriptions/grant', {
         userId: member.id,
         planCode: form.planCode,
-        durationDays: Number(form.durationDays),
+        durationDays,
         note: form.note.trim() || undefined,
       })
     );
@@ -181,7 +220,7 @@ function GrantModal({ member, plans, onClose, onDone }) {
       footer={
         <>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button type="submit" form="grant-form" pending={pending} disabled={!form.planCode}>Grant subscription</Button>
+          <Button type="submit" form="grant-form" pending={pending} disabled={!form.planCode || !daysValid}>Grant subscription</Button>
         </>
       }
     >
@@ -203,13 +242,20 @@ function GrantModal({ member, plans, onClose, onDone }) {
           {chosen?.features?.length ? (
             <p className="cell-sub" style={{ marginTop: -6 }}>Unlocks: {chosen.features.join(', ')}</p>
           ) : null}
-          <Field label="Term">
-            {(p) => (
-              <select {...p} className="select" value={form.durationDays} onChange={set('durationDays')}>
-                {GRANT_DURATIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
+          <div className="form-grid">
+            <Field label="Term">
+              {(p) => (
+                <select {...p} className="select" value={form.preset} onChange={set('preset')}>
+                  {GRANT_PRESETS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              )}
+            </Field>
+            {isCustom && (
+              <Field label="Days" hint="1 to 1830">
+                {(p) => <input {...p} className="input" type="number" min={1} max={1830} value={form.customDays} onChange={set('customDays')} required />}
+              </Field>
             )}
-          </Field>
+          </div>
           <Field label="Note" optional="optional" hint="Why this was granted — shown on the subscription for other staff.">
             {(p) => <input {...p} className="input" value={form.note} onChange={set('note')} maxLength={2000} placeholder="e.g. Comped — paid by cheque, ref 4821" />}
           </Field>
@@ -227,6 +273,7 @@ export default function OrganizationDetail() {
   const subPlans = useAsync(async () => (await api.get('/admin/subscriptions/plans')).plans, []);
   const [inviting, setInviting] = useState(false);
   const [granting, setGranting] = useState(null);
+  const [editingMember, setEditingMember] = useState(null);
   const [busyId, setBusyId] = useState(null);
 
   const act = async (member, fn, doneMessage) => {
@@ -275,6 +322,10 @@ export default function OrganizationDetail() {
                   <td>{m.lastLoginAt ? formatDateTime(m.lastLoginAt) : 'Never'}</td>
                   <td>
                     <div className="row-actions">
+                      <Button size="sm" variant="outline" disabled={busyId === m.id}
+                        onClick={() => setEditingMember(m)}>
+                        <Pencil size={13} />Edit
+                      </Button>
                       {!org.isStaffOrg && (
                         <Button size="sm" variant="outline" disabled={busyId === m.id || !m.isActive}
                           onClick={() => setGranting(m)}>
@@ -303,6 +354,15 @@ export default function OrganizationDetail() {
           org={org}
           onClose={() => setInviting(false)}
           onDone={() => { setInviting(false); toast.success('Invitation sent'); detail.reload(); }}
+        />
+      )}
+
+      {editingMember && (
+        <EditMember
+          org={org}
+          member={editingMember}
+          onClose={() => setEditingMember(null)}
+          onDone={() => { setEditingMember(null); toast.success('Member updated'); detail.reload(); }}
         />
       )}
 

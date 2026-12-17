@@ -39,6 +39,7 @@ const TENDER_COLS = `t.id, t.provider_id, t.source_id, t.tender_no, t.title, t.d
 // aggregates are cached here; everything personalised to the user (their
 // matches, watchlist flags, interest feed, cases) is still computed per request.
 let globalStatsCache = null; // { at: number, data: {...} }
+let tenderViewsProbe = null; // memoized: does the tender_views table exist?
 
 /**
  * How long a cached market-aggregate snapshot is reused, in ms. Disabled under
@@ -47,7 +48,7 @@ let globalStatsCache = null; // { at: number, data: {...} }
  */
 function globalStatsTtlMs() {
   if (process.env.NODE_ENV === 'test') return 0;
-  return Number(process.env.DASHBOARD_STATS_TTL_MS) || 120_000;
+  return Number(process.env.DASHBOARD_STATS_TTL_MS) || 300_000;
 }
 
 async function marketAggregates(q) {
@@ -98,101 +99,94 @@ export function dashboardRoutes() {
     asyncHandler(async (req, res) => {
       const userId = req.auth.user.id;
       const data = await withUserDb(req, async (q) => {
-        // Market-wide aggregates (identical for every user; cached process-wide
-        // for a short window — see marketAggregates and BUG-REPORT #2).
-        const { kpi, byDepartment, stateRows, monthly, bands } = await marketAggregates(q);
-        const watch = await q.one('SELECT count(*)::int AS n FROM watchlist_items WHERE user_id = $1', [userId]);
-        const matched = await q.one(
-          `SELECT count(DISTINCT i.tender_id)::int AS n
-             FROM alert_digest_items i JOIN alert_digests d ON d.id = i.digest_id
-            WHERE i.in_digest AND NOT d.is_test AND d.generated_at >= now() - interval '7 days'`);
-        // Matches for THIS subscriber's own alert profiles (keywords + industry + searches).
-        const myMatched = await q.one(
-          `SELECT count(DISTINCT i.tender_id)::int AS n
-             FROM alert_digest_items i
-             JOIN alert_digests d ON d.id = i.digest_id
-             JOIN alert_profiles p ON p.id = d.profile_id
-            WHERE i.in_digest AND NOT d.is_test AND p.user_id = $1
-              AND d.generated_at >= now() - interval '7 days'`, [userId]);
-        const myMatchTenders = await q.many(
-          `SELECT ${TENDER_COLS}, true AS in_digest
-             FROM tenders t
-             JOIN (SELECT i.tender_id, max(d.generated_at) AS matched_at
-                     FROM alert_digest_items i
-                     JOIN alert_digests d ON d.id = i.digest_id
-                     JOIN alert_profiles p ON p.id = d.profile_id
-                    WHERE i.in_digest AND NOT d.is_test AND p.user_id = $1
-                      AND d.generated_at >= now() - interval '21 days'
-                    GROUP BY i.tender_id) mm ON mm.tender_id = t.id
-            WHERE ${OPEN}
-            ORDER BY mm.matched_at DESC, t.submission_deadline NULLS LAST
-            LIMIT 6`, [userId]);
+        // Phase 1: fire all independent queries + prerequisites in parallel.
+        // Each query that doesn't depend on another's result starts at once
+        // instead of waiting for the previous one to finish (~15 sequential
+        // round-trips → 2 parallel batches).
+        tenderViewsProbe ??= q.one(`SELECT to_regclass('public.tender_views') AS t`).then((r) => Boolean(r.t)).catch(() => false);
+        const [
+          { kpi, byDepartment, stateRows, monthly, bands },
+          watch, matched, myMatched, myMatchTenders, closing,
+          interest, keywordIndex, savedClosing, hasViews, myCases,
+        ] = await Promise.all([
+          marketAggregates(q),
+          q.one('SELECT count(*)::int AS n FROM watchlist_items WHERE user_id = $1', [userId]),
+          q.one(
+            `SELECT count(DISTINCT i.tender_id)::int AS n
+               FROM alert_digest_items i JOIN alert_digests d ON d.id = i.digest_id
+              WHERE i.in_digest AND NOT d.is_test AND d.generated_at >= now() - interval '7 days'`),
+          q.one(
+            `SELECT count(DISTINCT i.tender_id)::int AS n
+               FROM alert_digest_items i
+               JOIN alert_digests d ON d.id = i.digest_id
+               JOIN alert_profiles p ON p.id = d.profile_id
+              WHERE i.in_digest AND NOT d.is_test AND p.user_id = $1
+                AND d.generated_at >= now() - interval '7 days'`, [userId]),
+          q.many(
+            `SELECT ${TENDER_COLS}, true AS in_digest
+               FROM tenders t
+               JOIN (SELECT i.tender_id, max(d.generated_at) AS matched_at
+                       FROM alert_digest_items i
+                       JOIN alert_digests d ON d.id = i.digest_id
+                       JOIN alert_profiles p ON p.id = d.profile_id
+                      WHERE i.in_digest AND NOT d.is_test AND p.user_id = $1
+                        AND d.generated_at >= now() - interval '21 days'
+                      GROUP BY i.tender_id) mm ON mm.tender_id = t.id
+              WHERE ${OPEN}
+              ORDER BY mm.matched_at DESC, t.submission_deadline NULLS LAST
+              LIMIT 6`, [userId]),
+          q.many(
+            `SELECT ${TENDER_COLS} FROM tenders t
+              WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours'
+              ORDER BY t.submission_deadline LIMIT 8`, [userId]),
+          loadUserInterest(q, userId),
+          hasKeywordIndex(q),
+          q.many(
+            `SELECT ${TENDER_COLS} FROM tenders t
+               JOIN watchlist_items wl ON wl.tender_id = t.id AND wl.user_id = $1
+              WHERE t.status = 'Open' AND t.submission_deadline IS NOT NULL AND t.submission_deadline > now()
+                AND t.submission_deadline <= now() + interval '14 days'
+              ORDER BY t.submission_deadline LIMIT 8`, [userId]),
+          tenderViewsProbe,
+          q.many(
+            `SELECT c.id, c.tender_title, c.stage, c.outcome, c.deadline, c.updated_at, c.assigned_name
+               FROM submission_cases c
+              ORDER BY (c.stage = 'closed'), c.updated_at DESC LIMIT 5`),
+        ]);
 
-        const closing = await q.many(
-          `SELECT ${TENDER_COLS} FROM tenders t
-            WHERE ${OPEN} AND t.submission_deadline <= now() + interval '72 hours'
-            ORDER BY t.submission_deadline LIMIT 8`, [userId]);
-
-        // ---- Personalized "for you" ------------------------------------------------
-        const interest = await loadUserInterest(q, userId);
-        // Resolves the keyword match through the full-text indexes where migration
-        // 025 is applied; without it these three queries scan the whole table.
-        const keywordIndex = await hasKeywordIndex(q);
-        // Run an interest-filtered tender query with a given ORDER BY (+ optional extra WHERE).
-        // '{TITLEHIT}' in orderBy is replaced by the best-fit (keyword-in-title) expression.
+        // Phase 2: interest-dependent queries (need interest + keywordIndex from phase 1).
         const interestQuery = (orderBy, extra = [], limit = 6) => {
           if (!interest.hasInterest) return Promise.resolve([]);
           const params = [];
           const add = (v) => { params.push(v); return `$${params.length}`; };
-          add(userId); // $1 for the watchlist flag in TENDER_COLS
+          add(userId);
           const { where, titleHit } = interestWhere(add, interest, { keywordIndex });
           const whereSql = [...where, ...extra].join(' AND ');
           return q.many(
             `SELECT ${TENDER_COLS} FROM tenders t WHERE ${whereSql} ORDER BY ${orderBy.replaceAll('{TITLEHIT}', titleHit)} LIMIT ${Number(limit)}`,
             params);
         };
-        const bestMatches = await interestQuery(
-          `({TITLEHIT}) DESC, t.publish_date DESC NULLS LAST, (t.submission_deadline IS NULL), t.submission_deadline ASC, t.id DESC`);
-        const latestInterest = await interestQuery(`t.publish_date DESC NULLS LAST, t.id DESC`);
-        const closingInterest = await interestQuery(
-          `t.submission_deadline ASC, t.id DESC`, ['t.submission_deadline IS NOT NULL', 't.submission_deadline > now()']);
-
-        // How many new tenders of their interest were published in the last 7 days
-        // (their preferred state is already part of the interest filter).
-        let newInterest = 0;
-        if (interest.hasInterest) {
+        const newInterestQuery = () => {
+          if (!interest.hasInterest) return Promise.resolve(0);
           const params = [];
           const add = (v) => { params.push(v); return `$${params.length}`; };
-          // NB: this count query must not reserve an unused parameter — an unused $1
-          // makes Postgres fail with "could not determine data type of parameter $1".
           const { where } = interestWhere(add, interest, { keywordIndex });
-          newInterest = (await q.one(
+          return q.one(
             `SELECT count(*)::int AS n FROM tenders t WHERE ${[...where, "t.publish_date >= now() - interval '7 days'"].join(' AND ')}`,
-            params)).n;
-        }
-
-        // Alert box: tenders the subscriber SAVED (watchlisted) that are closing soon.
-        const savedClosing = await q.many(
-          `SELECT ${TENDER_COLS} FROM tenders t
-             JOIN watchlist_items wl ON wl.tender_id = t.id AND wl.user_id = $1
-            WHERE t.status = 'Open' AND t.submission_deadline IS NOT NULL AND t.submission_deadline > now()
-              AND t.submission_deadline <= now() + interval '14 days'
-            ORDER BY t.submission_deadline LIMIT 8`, [userId]);
-
-        // Recently viewed tenders (per-user, from tender_views). Guarded by a
-        // table-exists check so the dashboard still loads if migration 020 has not
-        // been applied yet (migrations are manual here, DB_MIGRATE_ON_START=off).
-        const hasViews = (await q.one(`SELECT to_regclass('public.tender_views') AS t`)).t;
-        const recentlyViewed = hasViews ? await q.many(
-          `SELECT ${TENDER_COLS} FROM tenders t
-             JOIN tender_views v ON v.tender_id = t.id AND v.user_id = $1
-            ORDER BY v.viewed_at DESC LIMIT 6`, [userId]) : [];
-
-        // Submission-help (desk) cases for this subscriber's organization, newest first, open before closed.
-        const myCases = await q.many(
-          `SELECT c.id, c.tender_title, c.stage, c.outcome, c.deadline, c.updated_at, c.assigned_name
-             FROM submission_cases c
-            ORDER BY (c.stage = 'closed'), c.updated_at DESC LIMIT 5`);
+            params).then((r) => r.n);
+        };
+        const [bestMatches, latestInterest, closingInterest, newInterest, recentlyViewed] = await Promise.all([
+          interestQuery(
+            `({TITLEHIT}) DESC, t.publish_date DESC NULLS LAST, (t.submission_deadline IS NULL), t.submission_deadline ASC, t.id DESC`),
+          interestQuery(`t.publish_date DESC NULLS LAST, t.id DESC`),
+          interestQuery(
+            `t.submission_deadline ASC, t.id DESC`, ['t.submission_deadline IS NOT NULL', 't.submission_deadline > now()']),
+          newInterestQuery(),
+          hasViews ? q.many(
+            `SELECT ${TENDER_COLS} FROM tenders t
+               JOIN tender_views v ON v.tender_id = t.id AND v.user_id = $1
+              ORDER BY v.viewed_at DESC LIMIT 6`, [userId]) : [],
+        ]);
 
         return { kpi, watch, matched, myMatched, myMatchTenders, byDepartment, stateRows, monthly, bands, closing,
           interest, newInterest, bestMatches, latestInterest, closingInterest, savedClosing, recentlyViewed, myCases };
@@ -215,6 +209,7 @@ export function dashboardRoutes() {
       }));
 
       const k = data.kpi;
+      res.set('Cache-Control', 'private, max-age=30');
       res.json({
         kpis: {
           openTenders: k.open_count,

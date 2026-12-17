@@ -25,6 +25,7 @@ const MAIN_NAV = [
 
 const ADMIN_NAV = [
   { to: '/app/admin/organizations', label: 'nav.organizations', icon: Building2, permission: 'orgs:manage' },
+  { to: '/app/admin/users', label: 'nav.users', icon: Users, permission: 'users:manage' },
   { to: '/app/admin/plans', label: 'nav.plans', icon: Layers, permission: 'plans:manage' },
   { to: '/app/admin/subscriptions', label: 'nav.adminSubscriptions', icon: CreditCard, permission: 'subscriptions:manage', badge: 'newSubscriptions' },
   { to: '/app/admin/documents', label: 'nav.adminDocuments', icon: FileSignature, permission: 'documents:manage', badge: 'newDocuments' },

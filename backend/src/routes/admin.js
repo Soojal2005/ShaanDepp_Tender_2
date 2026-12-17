@@ -69,7 +69,8 @@ export function adminRoutes() {
     '/organizations',
     requirePermission('orgs:manage'),
     asyncHandler(async (req, res) => {
-      res.json({ organizations: await withSystemDb(req, listOrganizations) });
+      const { search } = req.query;
+      res.json({ organizations: await withSystemDb(req, (q) => listOrganizations(q, { search })) });
     })
   );
 
@@ -186,7 +187,19 @@ export function adminRoutes() {
         adminUser.extend({ role: z.enum(['subscriber', ...STAFF_ROLES]) }),
         req.body
       );
-      const member = await withSystemDb(req, (q) => inviteMember(q, actorOf(req), orgId, input));
+      const member = await withSystemDb(req, async (q) => {
+        const m = await inviteMember(q, actorOf(req), orgId, input);
+        if (CLIENT_ROLES.includes(input.role)) {
+          const org = await q.maybeOne('SELECT industry, keywords, state, city FROM organizations WHERE id = $1', [orgId]);
+          if (org) {
+            await seedSubscriberProfile(q, actorOf(req), {
+              orgId, userId: m.id, userEmail: input.email,
+              industry: org.industry, keywords: org.keywords, state: org.state, city: org.city,
+            });
+          }
+        }
+        return m;
+      });
       res.status(201).json({ member });
     })
   );
@@ -199,6 +212,7 @@ export function adminRoutes() {
       const patch = parse(
         z.object({
           name: z.string().trim().min(1).max(150).optional(),
+          email: email.optional(),
           phone: z.string().trim().max(50).nullable().optional(),
           role: z.enum(['subscriber', ...STAFF_ROLES]).optional(),
           isActive: z.boolean().optional(),
@@ -435,6 +449,78 @@ export function adminRoutes() {
         await audit(q, actorOf(req), 'enquiry.update', 'enquiry', enquiryId, { status: input.status ?? null });
       });
       res.status(204).end();
+    })
+  );
+
+  // ---- User tender activity ------------------------------------------------
+  r.get(
+    '/users/:userId/activity',
+    requirePermission('users:manage'),
+    asyncHandler(async (req, res) => {
+      const userId = parse(z.object({ userId: id }), req.params).userId;
+      const user = await withSystemDb(req, async (q) => {
+        const u = await q.maybeOne(
+          `SELECT u.id, u.name, u.email, u.organization_id, o.name AS org_name
+             FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
+            WHERE u.id = $1`, [userId]);
+        if (!u) throw notFound('User not found');
+
+        const [views, watchlist, cases, subscriptions] = await Promise.all([
+          q.many(
+            `SELECT tv.tender_id, tv.viewed_at,
+                    t.title, t.provider_id, t.status, t.submission_deadline
+               FROM tender_views tv
+               JOIN tenders t ON t.id = tv.tender_id
+              WHERE tv.user_id = $1
+              ORDER BY tv.viewed_at DESC LIMIT 50`, [userId]),
+          q.many(
+            `SELECT wi.tender_id, wi.created_at, wi.notes,
+                    t.title, t.provider_id, t.status, t.submission_deadline
+               FROM watchlist_items wi
+               JOIN tenders t ON t.id = wi.tender_id
+              WHERE wi.user_id = $1
+              ORDER BY wi.created_at DESC LIMIT 50`, [userId]),
+          q.many(
+            `SELECT sc.id, sc.tender_id, sc.stage, sc.created_at, sc.updated_at,
+                    t.title, t.provider_id, t.status AS tender_status, t.submission_deadline
+               FROM submission_cases sc
+               JOIN tenders t ON t.id = sc.tender_id
+              WHERE sc.organization_id = $1
+              ORDER BY sc.updated_at DESC LIMIT 50`, [u.organization_id]),
+
+          q.many(
+            `SELECT s.id, s.status, s.starts_at, s.expires_at, sp.code AS plan_code, sp.name AS plan_name
+               FROM subscriptions s JOIN subscription_plans sp ON sp.id = s.plan_id
+              WHERE s.user_id = $1 ORDER BY (s.status = 'active') DESC, s.expires_at DESC`, [userId]),
+        ]);
+
+        return { user: u, views, watchlist, cases, subscriptions };
+      });
+      res.json(user);
+    })
+  );
+
+  // ---- All users across orgs ----------------------------------------------
+  r.get(
+    '/users',
+    requirePermission('users:manage'),
+    asyncHandler(async (req, res) => {
+      const { search, limit } = parse(
+        z.object({
+          search: z.string().trim().min(1).max(120).optional(),
+          limit: z.coerce.number().int().min(1).max(500).default(200),
+        }),
+        req.query
+      );
+      const users = await withSystemDb(req, (q) => q.many(
+        `SELECT u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.created_at,
+                o.id AS org_id, o.name AS org_name
+           FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
+          WHERE ($1::text IS NULL OR u.name ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%')
+          ORDER BY u.created_at DESC LIMIT $2`,
+        [search ?? null, limit]
+      ));
+      res.json({ users });
     })
   );
 

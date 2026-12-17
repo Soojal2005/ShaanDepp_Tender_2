@@ -512,6 +512,85 @@ export async function failPayment(q, actor, { paymentId, reason }) {
 }
 
 /**
+ * Edit a subscription's dates or note. Only staff should call this. The
+ * expires_at must remain after starts_at (the DB CHECK enforces it), and
+ * the subscription must still be active.
+ */
+export async function editSubscription(q, actor, subscriptionId, { expiresAt, note }) {
+  const row = await q.maybeOne('SELECT * FROM subscriptions WHERE id = $1 FOR UPDATE', [subscriptionId]);
+  if (!row) throw notFound('Subscription not found');
+  if (row.status !== 'active') throw conflict('Only active subscriptions can be edited');
+
+  const newExpiry = expiresAt ? new Date(expiresAt) : null;
+  if (newExpiry && isNaN(newExpiry.getTime())) throw badRequest('Invalid expiry date');
+  if (newExpiry && newExpiry <= new Date(row.starts_at)) throw badRequest('Expiry must be after the start date');
+
+  const cleanNote = note !== undefined ? ((note ?? '').toString().trim().slice(0, 2000) || null) : undefined;
+
+  const updated = await q.one(
+    `UPDATE subscriptions
+        SET expires_at = coalesce($2, expires_at),
+            duration_days = CASE WHEN $2::timestamptz IS NOT NULL
+              THEN greatest(1, extract(day FROM ($2::timestamptz - starts_at))::int)
+              ELSE duration_days END,
+            note = CASE WHEN $3::boolean THEN $4 ELSE note END,
+            updated_at = now()
+      WHERE id = $1 RETURNING *`,
+    [subscriptionId, newExpiry, cleanNote !== undefined, cleanNote ?? null]
+  );
+  await audit(q, actor, 'subscription.edit', 'subscription', subscriptionId, {
+    expiresAt: newExpiry?.toISOString() ?? null, note: cleanNote ?? null,
+  });
+  return updated;
+}
+
+/**
+ * Cancel an active subscription. Sets status to 'cancelled' so the entitlement
+ * check (expires_at comparison) no longer counts it, and the nightly job leaves
+ * it alone. The row is kept for the audit trail.
+ */
+export async function cancelSubscription(q, actor, subscriptionId) {
+  const row = await q.maybeOne('SELECT * FROM subscriptions WHERE id = $1 FOR UPDATE', [subscriptionId]);
+  if (!row) throw notFound('Subscription not found');
+  if (row.status !== 'active') throw conflict('Only active subscriptions can be cancelled');
+
+  await q.query(
+    `UPDATE subscriptions SET status = 'cancelled', updated_at = now() WHERE id = $1`,
+    [subscriptionId]
+  );
+  await audit(q, actor, 'subscription.cancel', 'subscription', subscriptionId, {
+    userId: row.user_id, planId: row.plan_id,
+  });
+}
+
+/** Hard-delete a subscription row. The audit trail still records the action. */
+export async function deleteSubscription(q, actor, subscriptionId) {
+  const row = await q.maybeOne('SELECT * FROM subscriptions WHERE id = $1', [subscriptionId]);
+  if (!row) throw notFound('Subscription not found');
+  await q.query('DELETE FROM subscriptions WHERE id = $1', [subscriptionId]);
+  await audit(q, actor, 'subscription.delete', 'subscription', subscriptionId, {
+    userId: row.user_id, planId: row.plan_id, status: row.status,
+  });
+}
+
+/** Hard-delete a subscription plan. Refuses if active subscriptions reference it. */
+export async function deletePlan(q, actor, planId) {
+  const plan = await q.maybeOne('SELECT * FROM subscription_plans WHERE id = $1', [planId]);
+  if (!plan) throw notFound('Product not found');
+  const live = await q.one(
+    `SELECT count(*)::int AS n FROM subscriptions WHERE plan_id = $1 AND status = 'active'`,
+    [planId]
+  );
+  if (live.n > 0) {
+    throw conflict(`Cannot delete: ${live.n} active subscription${live.n > 1 ? 's' : ''} still use this product. Cancel them first.`);
+  }
+  await q.query('DELETE FROM subscription_requests WHERE plan_id = $1', [planId]);
+  await q.query('DELETE FROM subscriptions WHERE plan_id = $1', [planId]);
+  await q.query('DELETE FROM subscription_plans WHERE id = $1', [planId]);
+  await audit(q, actor, 'subscription_plan.delete', 'subscription_plan', planId, { code: plan.code });
+}
+
+/**
  * Mark lapsed subscriptions expired. Access control does not depend on this —
  * it compares expires_at live — so the job exists to keep the lists and counts
  * honest, not to take access away.

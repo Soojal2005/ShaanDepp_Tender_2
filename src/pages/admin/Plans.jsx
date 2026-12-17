@@ -1,8 +1,9 @@
 import { useState } from 'react';
+import { Trash2 } from 'lucide-react';
 import { Badge, Button, Card, ErrorNote, Field, Loading, Modal, PageHeader } from '../../components/ui.jsx';
 import { useToast } from '../../components/Toast.jsx';
 import { api } from '../../lib/api.js';
-import { useAsync } from '../../lib/hooks.js';
+import { useAction, useAsync } from '../../lib/hooks.js';
 
 /*
  * Two different things share this page, and the order says which the business
@@ -166,10 +167,32 @@ function ProductModal({ product, featureKeys, onClose, onSaved }) {
   );
 }
 
+function DeleteProductModal({ product, onClose, onDeleted }) {
+  const toast = useToast();
+  const { pending, run } = useAction();
+  const del = async () => {
+    const result = await run(() => api.delete(`/admin/subscriptions/plans/${product.id}`));
+    if (!result.ok) return toast.error(result.error.message);
+    toast.success(`${product.name} deleted`);
+    onDeleted();
+  };
+  return (
+    <Modal title={`Delete ${product.name}?`} onClose={onClose} footer={
+      <>
+        <Button variant="outline" onClick={onClose}>Keep it</Button>
+        <Button variant="danger" pending={pending} onClick={del}>Delete permanently</Button>
+      </>
+    }>
+      <p>This permanently removes the product <b>{product.code}</b> and all its expired/cancelled subscription records. Active subscriptions using this product must be cancelled first.</p>
+    </Modal>
+  );
+}
+
 function Products() {
   const products = useAsync(async () => (await api.get('/admin/subscriptions/plans')).plans, []);
   const featureList = useAsync(async () => (await api.get('/admin/subscriptions/features')).features.map((f) => f.key), []);
-  const [editing, setEditing] = useState(null); // a product, {} for new, or null
+  const [editing, setEditing] = useState(null);
+  const [deleting, setDeleting] = useState(null);
 
   const featureKeys = featureList.data ?? Object.keys(FEATURE_LABEL);
 
@@ -199,7 +222,12 @@ function Products() {
                     <td>{(p.features ?? []).map(featureLabel).join(', ') || <span className="cell-sub">—</span>}</td>
                     <td>{p.activeSubscriptions}{p.openRequests > 0 && <span className="cell-sub"> · {p.openRequests} awaiting</span>}</td>
                     <td>{p.isActive ? <Badge tone="green">Offered</Badge> : <Badge tone="slate">Retired</Badge>}</td>
-                    <td><Button size="sm" variant="outline" onClick={() => setEditing(p)}>Edit</Button></td>
+                    <td>
+                      <div className="row-actions">
+                        <Button size="sm" variant="outline" onClick={() => setEditing(p)}>Edit</Button>
+                        <Button size="sm" variant="danger" onClick={() => setDeleting(p)}><Trash2 size={13} /></Button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -219,89 +247,14 @@ function Products() {
           onSaved={() => { setEditing(null); products.reload(); }}
         />
       )}
-    </>
-  );
-}
-
-// ===========================================================================
-// 2. Account limits (the old quota tiers)
-// ===========================================================================
-
-function TierRow({ plan, onSaved }) {
-  const toast = useToast();
-  const [form, setForm] = useState({
-    name: plan.name, dailyAlertCap: plan.daily_alert_cap, maxSeats: plan.max_seats,
-    maxAlertProfiles: plan.max_alert_profiles, isActive: plan.is_active,
-  });
-  const [pending, setPending] = useState(false);
-  const dirty =
-    form.name !== plan.name || Number(form.dailyAlertCap) !== plan.daily_alert_cap ||
-    Number(form.maxSeats) !== plan.max_seats || Number(form.maxAlertProfiles) !== plan.max_alert_profiles ||
-    form.isActive !== plan.is_active;
-
-  const save = async () => {
-    setPending(true);
-    try {
-      await api.put(`/admin/plans/${plan.id}`, {
-        name: form.name.trim(), dailyAlertCap: Number(form.dailyAlertCap), maxSeats: Number(form.maxSeats),
-        maxAlertProfiles: Number(form.maxAlertProfiles), isActive: form.isActive,
-      });
-      toast.success(`${form.name} saved`);
-      onSaved();
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setPending(false);
-    }
-  };
-
-  const num = (key, min, max) => (
-    <input className="input" type="number" min={min} max={max} style={{ width: 90 }} value={form[key]}
-      onChange={(e) => setForm({ ...form, [key]: e.target.value })} aria-label={key} />
-  );
-
-  return (
-    <tr>
-      <td><input className="input" style={{ width: 150 }} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} aria-label="Tier name" /></td>
-      <td className="cell-sub">{plan.code}</td>
-      <td>{num('dailyAlertCap', 1, 500)}</td>
-      <td>{num('maxSeats', 1, 50)}</td>
-      <td>{num('maxAlertProfiles', 1, 100)}</td>
-      <td>
-        <label className="check-row" style={{ margin: 0 }}>
-          <input type="checkbox" checked={form.isActive} onChange={(e) => setForm({ ...form, isActive: e.target.checked })} />
-          Offered
-        </label>
-      </td>
-      <td><Button size="sm" pending={pending} disabled={!dirty || !form.name.trim()} onClick={save}>Save</Button></td>
-    </tr>
-  );
-}
-
-function AccountTiers() {
-  const plans = useAsync(async () => (await api.get('/admin/plans')).plans, []);
-  return (
-    <Card
-      flush
-      title="Account limits"
-      className="section-gap"
-    >
-      <div className="note note-info">
-        These are the per-organization quota tiers, assigned when an organization is created. They set the daily
-        alert ceiling, how many people may sign in, and how many alert profiles the account may keep — not what the
-        customer is sold above.
-      </div>
-      {plans.loading && !plans.data && <Loading />}
-      <ErrorNote error={plans.error} onRetry={plans.reload} />
-      {plans.data && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Name</th><th>Code</th><th>Alerts / day</th><th>Logins</th><th>Alert profiles</th><th>Availability</th><th /></tr></thead>
-            <tbody>{plans.data.map((p) => <TierRow key={`${p.id}-${p.name}-${p.daily_alert_cap}-${p.max_seats}-${p.max_alert_profiles}-${p.is_active}`} plan={p} onSaved={plans.reload} />)}</tbody>
-          </table>
-        </div>
+      {deleting && (
+        <DeleteProductModal
+          product={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => { setDeleting(null); products.reload(); }}
+        />
       )}
-    </Card>
+    </>
   );
 }
 
@@ -311,12 +264,11 @@ export default function Plans() {
   return (
     <>
       <PageHeader
-        title="Plans & products"
-        subtitle="What the business sells, and the account limits behind it."
+        title="Subscription products"
+        subtitle="Manage the products customers subscribe to."
         crumbs={[{ label: 'Administration' }, { label: 'Plans' }]}
       />
       <Products />
-      <AccountTiers />
     </>
   );
 }

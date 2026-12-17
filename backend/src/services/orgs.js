@@ -73,8 +73,14 @@ export async function getOrganization(q, orgId, { lock = false } = {}) {
   return q.maybeOne(`${ORG_SELECT} WHERE o.id = $1`, [orgId]);
 }
 
-export async function listOrganizations(q) {
-  const rows = await q.many(`${ORG_SELECT} ORDER BY o.is_staff_org DESC, o.name`);
+export async function listOrganizations(q, { search, limit = 200 } = {}) {
+  const params = [];
+  const add = (v) => { params.push(v); return `$${params.length}`; };
+  let where = '';
+  if (search) where = `WHERE o.name ILIKE '%' || ${add(search)} || '%'`;
+  const rows = await q.many(
+    `${ORG_SELECT} ${where} ORDER BY o.is_staff_org DESC, o.name LIMIT ${Number(limit)}`,
+    params);
   return rows.map(orgView);
 }
 
@@ -145,10 +151,15 @@ export async function updateMember(q, actor, orgId, userId, patch) {
 
   const next = {
     name: patch.name ?? user.name,
+    email: patch.email ?? user.email,
     phone: patch.phone === undefined ? user.phone : patch.phone,
     role: patch.role ?? user.role,
     is_active: patch.isActive ?? user.is_active,
   };
+  if (next.email !== user.email) {
+    const dup = await q.maybeOne('SELECT id FROM users WHERE email = $1 AND id <> $2', [next.email, userId]);
+    if (dup) throw conflict('Another user already has this email address');
+  }
   if (next.role !== user.role) assertRoleFitsOrg(org, next.role);
 
   const isSelf = actor.user?.id === user.id;
@@ -171,11 +182,11 @@ export async function updateMember(q, actor, orgId, userId, patch) {
   }
 
   const updated = await q.one(
-    `UPDATE users SET name = $1, phone = $2, role = $3, is_active = $4 WHERE id = $5 RETURNING *`,
-    [next.name, next.phone, next.role, next.is_active, userId]
+    `UPDATE users SET name = $1, email = $2, phone = $3, role = $4, is_active = $5 WHERE id = $6 RETURNING *`,
+    [next.name, next.email, next.phone, next.role, next.is_active, userId]
   );
   if (user.is_active && !next.is_active) await destroyUserSessions(q, userId);
-  if (next.role !== user.role) await destroyUserSessions(q, userId);
+  if (next.role !== user.role || next.email !== user.email) await destroyUserSessions(q, userId);
   await audit(q, actor, 'user.update', 'user', userId, {
     orgId,
     changed: Object.keys(patch),
