@@ -62,7 +62,7 @@ const schema = z.object({
   DATABASE_URL: optionalString,
   MIGRATION_DATABASE_URL: optionalString,
   DIRECT_URL: optionalString,
-  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(20),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   DB_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(1).default(10000),
   DB_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1).default(30000),
   DB_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(1).default(120000),
